@@ -98,13 +98,14 @@ const sessions = new Map();   // id → { id, cwd, model, think, noOff, plain, n
 const file = id => path.join(DIR, id + '.json');
 const validId = id => /^[A-Za-z0-9_.-]{4,128}$/.test(id);
 function save(s) {
-  writeJsonAtomic(file(s.id), { sessionId: s.id, cwd: s.cwd, ...(s.real ? { real: s.real } : {}), model: s.model, think: s.think, noOff: s.noOff, plain: s.plain, ...(s.bad ? { bad: s.bad } : {}), ...(s.down ? { down: s.down } : {}), ...(s.undo?.length ? { undo: s.undo } : {}), ...(s.mode !== 'default' ? { mode: s.mode } : {}), ...(s.usage?.n ? { usage: s.usage } : {}), ...(s.tainted?.size ? { tainted: [...s.tainted].slice(-TAINT_MAX) } : {}), title: s.title, from: s.from, messages: s.messages, updatedAt: new Date().toISOString() }, 0);
+  writeJsonAtomic(file(s.id), { sessionId: s.id, cwd: s.cwd, ...(s.real ? { real: s.real } : {}), model: s.model, think: s.think, noOff: s.noOff, plain: s.plain, ...(s.bad ? { bad: s.bad } : {}), ...(s.down ? { down: s.down } : {}), ...(s.undo?.length ? { undo: s.undo } : {}), ...(s.mode !== 'default' ? { mode: s.mode } : {}), ...(s.usage?.n ? { usage: s.usage } : {}), ...(s.tainted?.size ? { tainted: [...s.tainted].slice(-TAINT_MAX) } : {}), ...(s.unseen?.length ? { unseen: s.unseen } : {}), title: s.title, from: s.from, messages: s.messages, updatedAt: new Date().toISOString() }, 0);
 }
 // 内存里的会话：o 是会话文件里存的（新建时为空）。real：会话目录的真实位置，第一次见到这个会话时记下、之后不变（见 cwdGone）
 const dirReal = p => { try { const d = realOf(p); return fs.statSync(d).isDirectory() ? d : ''; } catch { return ''; } };
 const sessionOf = (id, cwd, o = {}) => ({ id, cwd: o.cwd || cwd || HOME, real: typeof o.real === 'string' && o.real ? o.real : dirReal(o.cwd || cwd || HOME), model: o.model || DEFAULT_MODEL, think: !!o.think, noOff: !!o.noOff, plain: !!o.plain, noFmt: false, bad: Number(o.bad) || 0, down: Number(o.down) || 0, title: o.title || '', messages: Array.isArray(o.messages) ? o.messages : [], from: Number(o.from) || 0, abort: null,
   undo: Array.isArray(o.undo) ? o.undo.filter(u => u && typeof u.abs === 'string' && typeof u.bak === 'string' && typeof u.sum === 'string').slice(-40) : [],
-  mode: MODES.some(m => m.value === o.mode) ? o.mode : 'default', usage: usageOf(o.usage), tainted: new Set(Array.isArray(o.tainted) ? o.tainted.filter(x => typeof x === 'string').slice(-TAINT_MAX) : []) });
+  mode: MODES.some(m => m.value === o.mode) ? o.mode : 'default', usage: usageOf(o.usage), tainted: new Set(Array.isArray(o.tainted) ? o.tainted.filter(x => typeof x === 'string').slice(-TAINT_MAX) : []),
+  unseen: Array.isArray(o.unseen) ? o.unseen.filter(x => typeof x === 'string').slice(-UNSEEN_MAX) : [] });
 // 权限（动手档才有这一项）：每次问 / 改文件不问（会话目录里的；命令照样问）/ 只读（不给改文件、跑清单外命令的工具）。
 // 协同 / 群里别人转来的那一轮：claclaw 会临时切回「每次问」（acp.mjs 的 peerAskMode），agent 这边也照样每次问
 const MODES = [{ value: 'default', name: '每次问', description: '改文件、跑命令都要点确认' }, { value: 'edits', name: '改文件不问', description: '会话目录里的文件直接改（显示不全的、读过网页那一轮的照样问）；命令照样问' }, { value: 'read-only', name: '只读', description: '只看不改：不给改文件、跑清单外命令的工具' }];
@@ -112,7 +113,9 @@ const modeOn = s => ACT_ON && Number(MODEL_INFO[s.model]?.tier) >= 4;
 // 用量（这个会话累计）：in 输入合计（含缓存）、cr 缓存命中、cw 缓存写入、out 输出、n 几轮；cost 只有 claclaw 给了单价的那几轮才算（现在只有 DeepSeek 官方的接口）
 const usageOf = u => { const n = k => Math.max(0, Number(u?.[k]) || 0); return u && typeof u === 'object' ? { in: n('in'), cr: n('cr'), cw: n('cw'), out: n('out'), n: n('n'), ...(Number.isFinite(u.cost) ? { cost: Math.max(0, u.cost) } : {}) } : { in: 0, cr: 0, cw: 0, out: 0, n: 0 }; };
 // 读过网页 / 跑过联网命令的那一轮里 kuAi 写下的文件（真实路径，fold 过）：之后读到它们，这一轮照样算「进来过外面的内容」
-const TAINT_MAX = 1000;   // 记满了就整个会话目录都算（markTaint）
+const TAINT_MAX = 1000;
+// 没问就改过的文件（会话目录里的相对路径）：用户下一次点确认跑命令时列在确认条上（package.json、脚本被改了，光看「npm test」看不出来），点了就清
+const UNSEEN_MAX = 30;   // 记满了就整个会话目录都算（markTaint）
 function open(id, cwd) {
   if (!validId(id)) throw new Error('会话 id 不对');
   let s = sessions.get(id);
@@ -666,6 +669,7 @@ const skillEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k
 // 跑一条技能命令：用这个进程的 node 直接跑技能脚本（和 ~/.claclaw/bin/ 下的命令一样），参数原样传，超时、停止都会杀掉
 // 技能在一个空的临时目录里跑：技能不经确认、不在沙箱里，用到的工具（yt-dlp 这类）会读当前目录里的配置文件，而会话目录里的文件 kuAi 能写
 let SKILL_CWD = '';
+process.on('exit', () => { if (SKILL_CWD) try { fs.rmSync(SKILL_CWD, { recursive: true, force: true }); } catch {} });   // 进程退出时清掉
 const skillCwd = () => { try { if (SKILL_CWD && fs.statSync(SKILL_CWD).isDirectory()) return SKILL_CWD; } catch {} try { return SKILL_CWD = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-skill-')); } catch { return os.tmpdir(); } };
 function runSkill(k, args, signal) {
   return new Promise(res => {
@@ -885,8 +889,10 @@ const inside = (p, d) => { p = fold(p); d = fold(d); return p === d || p.startsW
 // 会话目录按第一次见到时的真实位置算（s.real），之后不再跟着 s.cwd 走：
 // 目录后来被挪走、删了，或者原来的位置被换成了指向别处的链接（mv "$PWD" x && ln -s ~ "$PWD"）——都不能跟过去，更不能退回主目录，
 // 那样「只碰会话目录」就自己放宽成整个主目录了。用到目录的工具先看 cwdGone
-function cwdOf(s) { return s.real || realOf(s.cwd || HOME); }
+// 会话目录第一次见到时还不在（s.real 空）：等它建好了再记下
+function cwdOf(s) { if (!s.real && s.cwd) s.real = dirReal(s.cwd); return s.real || realOf(s.cwd || HOME); }
 function cwdGone(s) {
+  if (!s.real && s.cwd) s.real = dirReal(s.cwd);
   const d = s.real;
   try { if (d && fold(realOf(d)) === fold(d) && fs.statSync(d).isDirectory()) return ''; } catch {}
   return '会话目录（' + tilde(s.cwd) + '）不在了（被挪走、改名或者删了），文件和命令都用不了。告诉用户：把目录放回去，或者新开一个会话。';
@@ -1001,14 +1007,14 @@ const waits = new Map(); let askSeq = 0;
 // o：{ title：确认条上的问法（不给就是「允许运行这条命令？」）, always：给了就多一个「不再问」的选项（这句是选项上的字）, edit：要改的文件（显示成改文件的确认，line 是给用户看的改动） }；只给字符串就是 title。
 // 返回 false（不允许、停了）| true | 'always'
 function askUser(s, toolCallId, line, signal, o = '') {
-  const { title = '', always = '', note = '', edit = '', full = '' } = typeof o === 'string' ? { title: o } : o;
+  const { title = '', always = '', note = '', edit = '', full = '', body = '' } = typeof o === 'string' ? { title: o } : o;
   return new Promise(res => {
     const id = 'ask-' + (++askSeq);
     const fin = ok => { if (!waits.delete(id)) return; signal?.removeEventListener?.('abort', stop); res(ok); };
     const stop = () => fin(false);
     waits.set(id, r => fin(r?.outcome?.outcome !== 'selected' ? false : r.outcome.optionId === 'always' && always ? 'always' : r.outcome.optionId === 'allow'));
     signal?.addEventListener?.('abort', stop, { once: true });
-    const meta = { ...(title ? { title } : {}), ...(always ? { always, ...(note ? { alwaysNote: note } : {}) } : {}), ...(edit ? { target: line } : {}), ...(full ? { full } : {}) };
+    const meta = { ...(title ? { title } : {}), ...(always ? { always, ...(note ? { alwaysNote: note } : {}) } : {}), ...(edit ? { target: line } : body ? { target: body } : {}), ...(full ? { full } : {}) };
     send({ id, method: 'session/request_permission', params: { sessionId: s.id, toolCall: { toolCallId, ...(edit ? { title: 'Edit', kind: 'edit', rawInput: { file_path: edit } } : { title: 'Bash', kind: 'execute', rawInput: { command: line } }), ...(Object.keys(meta).length ? { _meta: meta } : {}) },
       options: [{ optionId: 'allow', name: '允许', kind: 'allow_once' }, ...(always ? [{ optionId: 'always', name: always, kind: 'allow_always' }] : []), { optionId: 'reject', name: '不允许', kind: 'reject_once' }] } });
   });
@@ -1130,7 +1136,9 @@ async function shellCmd(s, line, id, signal, capN, turn, end) {
   // turn.unseen：这一轮里有没问就改了的文件（改文件不问 / 这个文件不再问）——改过的文件可能就是这条命令要跑的，照样问
   const key = line.trim(), calm = !s.peer && !turn.web, free = calm && !turn.unseen;
   if (!(free && s.okCmds?.has(key))) {
-    const ok = await askUser(s, id, line, signal, { title: turn.web ? webAsk(turn) : '', always: free ? '这个会话里这条命令不再问' : '' });
+    const seen = s.unseen?.length ? line + '\n\n（kuAi 没问就改过这些文件，这条命令可能会用到：' + s.unseen.slice(-10).join('、') + (s.unseen.length > 10 ? ' 等 ' + s.unseen.length + ' 个' : '') + '；改了什么在前面的卡片里）' : '';
+    const ok = await askUser(s, id, line, signal, { title: turn.web ? webAsk(turn) : '', always: free ? '这个会话里这条命令不再问' : '', body: seen });
+    if (ok && s.unseen?.length) s.unseen = [];
     if (signal?.aborted) { end(false, '已停止'); throw aborted(); }
     if (!ok) return end(false, '用户没有允许跑这条命令。' + NO_RETRY);
     if (ok === 'always') (s.okCmds ||= new Set()).add(key);
@@ -1227,7 +1235,7 @@ async function runAct(s, a, signal, turn = {}) {
   (s.read ||= new Set()).add(fold(real));
   const was = taintHit(s, real);
   // 没问就改了：之前点过「不再问」的命令全部重新要问（不然下一轮 npm test 这类就直接跑起了没人看过的改动）
-  if (pass) { turn.unseen = true; s.okCmds?.clear(); }
+  if (pass) { turn.unseen = true; s.okCmds?.clear(); s.unseen = [...(s.unseen || []).filter(x => x !== show), show].slice(-UNSEEN_MAX); }
   // 进来过外面内容的那一轮写下的：记下来，之后读到它照样算（整个重写、并且这一轮干净的，就不算了）
   if (turn.web) markTaint(s, real, wd);
   else if (isW && !(g.append === true || g.append === 'true')) s.tainted?.delete(fold(real));
@@ -1397,7 +1405,7 @@ async function statusText(s) {
     '- 思考：' + (s.think ? '开' : '关'),
     '- 会话目录：' + (cwdGone(s) ? tilde(s.cwd) + '（不在了）' : tilde(wd)),
     '- 上下文：这会儿发一次约 ' + num(used) + ' token（对话预算 ' + num(lim.budget) + (c.ctx ? '，窗口 ' + num(c.ctx) + (c.known ? '' : '，猜的') : '') + '）' + (s.from ? '；更早的 ' + s.from + ' 条已经不发了' : ''),
-    '- 项目说明：' + (!n ? (NOTE_TOK[tierIdx(s)] ? '会话目录里没有 AGENTS.md / CLAUDE.md' : 'L3 起才放') : n.text ? n.name + '（约 ' + num(n.tok) + ' token' + (n.cut ? '，放进去 ' + num(n.tok - n.cut) : '') + '）' : n.name + '：' + n.skip),
+    '- 项目说明：' + (!n ? (!NOTE_TOK[tierIdx(s)] ? 'L3 起才放' : cwdGone(s) ? '会话目录不在了，没放' : !filesOn(s) ? '读文件的工具关着，没放' : '会话目录里没有 AGENTS.md / CLAUDE.md') : n.text ? n.name + '（约 ' + num(n.tok) + ' token' + (n.cut ? '，放进去 ' + num(n.tok - n.cut) : '') + '）' : n.name + '：' + n.skip),
     '- 用量（这个会话，' + u.n + ' 轮）：输入 ' + num(u.in) + ' token' + (u.cr ? '（缓存命中 ' + num(u.cr) + '）' : '') + '，输出 ' + num(u.out) + (u.cost != null ? '，约 ¥' + yuan(u.cost) + '（按公开价估，不是账单）' : ''),
     ...(q ? ['- 上岗小测验：' + quizCount(q.pass).pass + '/' + quizCount(q.pass).of + ' 题过，定到 L' + q.tier] : []),
     ...(feats.length ? ['- 试出来的：' + feats.join('、')] : []),

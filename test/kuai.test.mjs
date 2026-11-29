@@ -2152,10 +2152,17 @@ test('kuAi 五期（评审补的）：会让别的程序自己读、自己执行
     assert.equal(fs.readFileSync(path.join(work, 'src', 'a.js'), 'utf8'), 'const TIMEOUT = 60;\n');   // 这个没问
     const where = /cwd=(\S+)/.exec(toolMsgs(m.reqs.at(-1)).join('\n'))[1];
     assert.ok(!where.startsWith(work) && where !== home && /kuai-skill-/.test(where), where);
-    // 下一轮：点过「不再问」的命令已经清掉了
-    a.asks.length = 0; m.q.push({ calls: [['ls | wc -l']] });
+    // 下一轮：点过「不再问」的命令已经清掉了；确认条上列出没问就改过的文件，点了以后不再列
+    a.asks.length = 0; m.q.push({ calls: [['ls | wc -l']] }, { calls: [['ls | wc -c']] });
     await say(a, sid, '再数');
-    assert.deepEqual(a.asks.map(what), ['ls | wc -l']);
+    assert.deepEqual(a.asks.map(what), ['ls | wc -l', 'ls | wc -c']);
+    assert.equal(a.asks[0].toolCall._meta.target, 'ls | wc -l\n\n（kuAi 没问就改过这些文件，这条命令可能会用到：src/a.js；改了什么在前面的卡片里）');
+    assert.equal(a.asks[1].toolCall._meta?.target, undefined);
+    // 会话目录建会话时还不在：建好以后能用（不会一直说「目录不在了」）
+    const later = path.join(home, 'later'), l = (await a.rpc('session/new', { cwd: later })).result.sessionId;
+    fs.mkdirSync(later); fs.writeFileSync(path.join(later, 'hi.txt'), 'hi\n');
+    m.q.push({ calls: [['cat hi.txt']] }); await say(a, l, '看看');
+    assert.match(toolMsgs(m.reqs.at(-1))[0], /\$ cat hi\.txt\nhi/);
     // 会话开在主目录：「改文件不问」照样问
     const h = (await a.rpc('session/new', { cwd: home })).result.sessionId;
     await a.rpc('session/set_config_option', { sessionId: h, configId: 'mode', value: 'edits' });
