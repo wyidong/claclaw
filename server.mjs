@@ -583,7 +583,7 @@ const CLAWS = [
     del: id => glDelete(id, TRASH), rename: (id, title) => glRename(id, title),
   }),
   // kuAi（会话 id 前缀 ku:）：claclaw 自带的极简 agent，差异都在 kuai.mjs 里
-  infoClaw({ id: 'kuai', label: 'kuAi', logName: 'kuai', prefix: 'ku:', is: isKu, runners: kuRunners, cls: KuRunner,
+  infoClaw({ id: 'kuai', label: 'kuAi', logName: 'kuai', prefix: 'ku:', is: isKu, runners: kuRunners, cls: KuRunner, bundled: true,
     info: kuInfo, sessionList: kuSessionList, newSession: kuNewSession, installed: kuInstalled, running: kuAcpRunning, shutdown: kuShutdown, modelsChanged: kuModelsChanged, exists: kuExists,
     del: id => kuDelete(id, TRASH), rename: (id, title) => kuRename(id, title),
     openExtra: r => ({ usage: kuUsage(r.id) }), newExtra: r => ({ usage: kuUsage(r.id) }),
@@ -2042,7 +2042,7 @@ function detectClaws() {
   // 这种情况不是「即将支持」，而是「这台机器的 Node 版本不够」，要把原因说清楚。
   return [
     { id: 'claude', installed: claudeInstalled(), ...(claudeRunnable() ? { supported: true } : { supported: false, reason: CLAUDE_MISSING }) },
-    ...CLAWS.map(c => { const ok = c.supported(); return { id: c.id, installed: c.installed(), supported: ok, reason: ok ? undefined : c.reason?.() }; }),
+    ...CLAWS.map(c => { const ok = c.supported(), on = c.installed(); return { id: c.id, installed: on, supported: ok, reason: ok ? undefined : c.reason?.(), ...(c.bundled ? { bundled: true, needModel: !on || undefined } : {}) }; }),   // bundled：随 claclaw 自带（kuAi）；needModel：只差模型库里加个模型
   ];
 }
 

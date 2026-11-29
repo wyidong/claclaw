@@ -381,6 +381,7 @@ var I18N={dict:{
 "已复制会话 ID":"Session ID copied",
 "已安装":"Installed",
 "已安装，没有启动":"Installed, not running",
+"模型库里还没有能用的模型，点这里去加":"No usable model in the model library yet; tap to add one",
 "已开启":"On",
 "已开启 · 未在监听":"On · not listening",
 "已开启，但没在监听":"On, but not listening",
