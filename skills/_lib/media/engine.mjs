@@ -111,10 +111,11 @@ const ytdlpBin = () => ytP ||= (async () => {
   if (!WIN) fs.chmodSync(local, 0o755);
   return local;
 })();
+// --ignore-config：不读当前目录、主目录里的 yt-dlp.conf（里面能写 --exec 跑任意命令；kuAi 这类 agent 能写这些地方的文件）
 async function ytdlp(args, { proxy: viaProxy = false, timeout = 0, quiet = true } = {}) {
   const px = viaProxy ? await proxy() : '';
   if (viaProxy && !px) throw new Error('没有代理');
-  const r = await run(await ytdlpBin(), ['--no-warnings', '--socket-timeout', '15', ...(px ? ['--proxy', px] : []), ...args], { timeout, quiet });
+  const r = await run(await ytdlpBin(), ['--ignore-config', '--no-warnings', '--socket-timeout', '15', ...(px ? ['--proxy', px] : []), ...args], { timeout, quiet });
   if (r.code !== 0) throw new Error((opt.debug ? 'code=' + r.code + ' ' + r.err.slice(-300) + ' ' : '') + r.err.trim().split('\n').filter(l => /ERROR/.test(l)).pop() || r.err.trim().split('\n').pop() || 'yt-dlp 出错');
   return r.out;
 }

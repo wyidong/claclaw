@@ -145,5 +145,5 @@ test('kuAi 沙箱（macOS）：只有会话目录、临时目录、缓存能写�
   let got = 0; const on = () => got++; process.on('SIGUSR2', on);
   const r3 = await runShell('kill -USR2 $PPID 2>&1; kill -0 ' + process.pid + ' 2>&1; sleep 5 & kill $! && echo own-ok; open -g -j /System/Applications/Calculator.app 2>&1; echo rc=$?', o);
   await new Promise(x => setTimeout(x, 200)); process.off('SIGUSR2', on);
-  assert.equal(got, 0); assert.equal(r3.out.match(/Operation not permitted/g).length, 2); assert.match(r3.out, /own-ok\n/); assert.match(r3.out, /failed with error/); assert.match(r3.out, /rc=[1-9]\n$/);
+  assert.equal(got, 0); assert.equal(r3.out.match(/Operation not permitted/g).length, 2); assert.match(r3.out, /own-ok\n/); assert.match(r3.out, /failed with error/); assert.match(r3.out, /rc=[1-9]\n/);   // 后台的 sleep 被杀后 sh 可能晚一点才打出「Terminated」那一行
 });

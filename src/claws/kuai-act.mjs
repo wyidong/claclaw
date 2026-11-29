@@ -37,8 +37,9 @@ export function editText(src, old, neu, all = false) {
 // 不是完整的 diff 算法：中间隔着没变的行也会一起列出来（用户看得到全貌就行）。max：最多列多少行，width：一行最多多少字。
 // cut：有没有没显示出来的（行太多、一行太长）——调用的地方要告诉用户「没显示全」，不能让人以为看到的就是全部
 export const VIEW_MAX = 3600;   // 确认条上一段对比最多多少字（claclaw 那边 4000 字截断，要留在它里面）
-const fit = (text, cut) => text.length > VIEW_MAX ? { text: text.slice(0, VIEW_MAX) + '\n…（后面还有 ' + (text.length - VIEW_MAX) + ' 字没显示）', cut: true } : { text, cut };
-export function miniDiff(a, b, { ctx = 2, max = 60, width = 200 } = {}) {
+export const FULL_MAX = 200000;   // 确认条上点「看全部」时给的完整对比最多多少字
+const fit = (text, cut, view = VIEW_MAX) => text.length > view ? { text: text.slice(0, view) + '\n…（后面还有 ' + (text.length - view) + ' 字没显示）', cut: true } : { text, cut };
+export function miniDiff(a, b, { ctx = 2, max = 60, width = 200, view = VIEW_MAX } = {}) {
   const A = a ? a.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n') : [], B = b ? b.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n') : [];
   let p = 0; while (p < A.length && p < B.length && A[p] === B[p]) p++;
   let q = 0; while (q < A.length - p && q < B.length - p && A[A.length - 1 - q] === B[B.length - 1 - q]) q++;
@@ -52,15 +53,17 @@ export function miniDiff(a, b, { ctx = 2, max = 60, width = 200 } = {}) {
   const part = (list, sign) => { for (const l of list.slice(0, half)) out.push(sign + ' ' + cut(l)); if (list.length > half) { part0 = true; out.push(sign + ' …（还有 ' + (list.length - half) + ' 行）'); } };
   part(del, '-'); part(add, '+');
   for (const l of A.slice(A.length - q, A.length - q + ctx)) out.push('  ' + cut(l));
-  return { ...fit('@@ 第 ' + (p + 1) + ' 行起 @@\n' + out.join('\n'), part0), del: del.length, add: add.length, at: p + 1 };
+  return { ...fit('@@ 第 ' + (p + 1) + ' 行起 @@\n' + out.join('\n'), part0, view), del: del.length, add: add.length, at: p + 1 };
 }
 // 新文件的预览：开头 max 行。返回 { text, cut }
-export function headOf(text, { max = 40, width = 200 } = {}) {
+export function headOf(text, { max = 40, width = 200, view = VIEW_MAX } = {}) {
   const L = text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
   let part0 = L.length > max;
   const body = L.slice(0, max).map(l => { if (l.length <= width) return '+ ' + l; part0 = true; return '+ ' + l.slice(0, width) + '…（这一行还有 ' + (l.length - width) + ' 字）'; }).join('\n');
-  return fit(body + (L.length > max ? '\n+ …（还有 ' + (L.length - max) + ' 行）' : ''), part0);
+  return fit(body + (L.length > max ? '\n+ …（还有 ' + (L.length - max) + ' 行）' : ''), part0, view);
 }
+// 完整的对比（确认条上「看全部」）：不限行数、不截长行，只按 FULL_MAX 截；before 是 null 就是新文件
+export const fullDiff = (before, after) => before == null ? headOf(after, { max: Infinity, width: Infinity, view: FULL_MAX }) : miniDiff(before, after, { max: Infinity, width: Infinity, view: FULL_MAX });
 export const linesOf = t => !t ? 0 : t.replace(/\n$/, '').split('\n').length;
 
 // 是不是合法的 UTF-8（不是的不给改：照 UTF-8 写回去会把原来的编码弄坏）

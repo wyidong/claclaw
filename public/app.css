@@ -595,6 +595,9 @@ body.kb .perm-s{max-height:calc(var(--vvh,60vh) * .3)}
   /* 命令可能很长（heredoc 一大段）：限高、框内滚动，保证下面的允许 / 拒绝按钮永远在屏幕上 */
   max-height:min(calc(var(--vvh,100vh) * .34),260px);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   padding:8px 10px;background:var(--bg);border-radius:10px}
+.perm-s.full{max-height:min(calc(var(--vvh,100vh) * .6),560px)}
+.perm-full{display:block;margin:-8px 0 10px;padding:4px 0;border:0;background:none;color:var(--accent);font-size:13px}
+.perm-full[hidden]{display:none}
 .perm-row{display:grid;grid-template-columns:1fr 1.6fr;gap:10px}
 .btn{min-height:52px;border-radius:12px;font-weight:600;border:1.5px solid}
 .btn.deny{background:transparent;color:var(--deny);border-color:var(--deny)}

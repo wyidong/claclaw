@@ -190,6 +190,7 @@ window.__sc=(function(){
     <div id="perm">
       <div class="perm-t" id="permTitle"></div>
       <div class="perm-s" id="permSub"></div>
+      <button type="button" class="perm-full" id="permFull" hidden>看全部</button>
       <div class="perm-row">
         <button type="button" class="btn deny" id="bDeny">拒绝</button>
         <button type="button" class="btn allow" id="bAllow">允许</button>
@@ -2298,7 +2299,7 @@ function dsFeeText(u){
 // 标题栏 ID 后面的累计费用：DeepSeek 会话才有；每轮结束、长回合里每 2.5 分钟由服务器推 usage 更新
 function renderFee(){
   var sid=$('#sid'),el=sid.querySelector('.fee');
-  var t=(session&&/^ds:/.test(session.id)&&session.usage)?dsFeeText(session.usage):'';
+  var t=(session&&/^(ds|ku):/.test(session.id)&&session.usage)?dsFeeText(session.usage):'';   // kuAi：走 DeepSeek 官方接口的那几轮按同一张价目表估
   if(!t){if(el)el.remove();return}
   if(!el){el=document.createElement('span');el.className='fee';sid.appendChild(el)}
   el.textContent=t+' billing';el.title=dsFeeTitle(session.usage);
@@ -2843,7 +2844,10 @@ function showPerm(){
   var c=cards[p.toolUseID];
   if(c&&c.stat)sub+='　'+c.stat;
   if(p.reason)sub+='\n'+p.reason;
-  $('#permSub').textContent=sub;
+  var ps=$('#permSub');ps.textContent=sub;ps.classList.remove('full');
+  // 确认条上显示不全（kuAi 的改动太长）：「看全部」换成完整的对比，框也放高一点
+  var pf=$('#permFull');pf.hidden=!p.full;
+  pf.onclick=function(){ps.textContent=p.full;ps.classList.add('full');ps.scrollTop=0;pf.hidden=true};
   $('#bAllow').textContent=p.name==='Bash'?'允许运行':/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(p.name)?'允许修改':'允许';
   var al=$('#bAlways');
   if(p.canAlways){al.hidden=false;al.textContent=p.alwaysLabel||'本会话内同类操作都不再询问'}else{al.hidden=true}

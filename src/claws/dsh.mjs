@@ -143,7 +143,7 @@ function dsPeak(ms) {
   const d = t.getUTCDay(), h = t.getUTCHours();
   return d >= 1 && d <= 5 && ((h >= 9 && h < 12) || (h >= 14 && h < 18)) ? 1 : 0;
 }
-function dsRate(model, ms) {
+export function dsRate(model, ms) {
   const p = /pro/i.test(String(model || '')) ? DS_PRICE.pro : DS_PRICE.flash;
   const k = dsPeak(ms);
   return { hit: p.hit[k], miss: p.miss[k], out: p.out[k] };

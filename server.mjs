@@ -26,7 +26,7 @@ import { isKm, KmRunner, kmRunners, kmSessionList, kmNewSession, kmShutdown, kmA
 import { isQw, QwRunner, qwRunners, qwSessionList, qwNewSession, qwShutdown, qwAcpRunning, qwInfo, qwExists, qwDelete, qwInstalled, qwModelsChanged, qwRename } from './src/claws/qwen.mjs';
 import { isCx, CxRunner, cxRunners, cxSessionList, cxNewSession, cxShutdown, cxAcpRunning, cxInfo, cxExists, cxDelete, cxInstalled, cxSupported, cxUnsupportedReason, cxRename, cxModelsChanged } from './src/claws/codex.mjs';
 import { isGl, GlRunner, glRunners, glSessionList, glNewSession, glShutdown, glAcpRunning, glInfo, glExists, glDelete, glInstalled, glRename, glModelsChanged } from './src/claws/glm.mjs';
-import { isKu, KuRunner, kuRunners, kuSessionList, kuNewSession, kuShutdown, kuAcpRunning, kuInfo, kuExists, kuDelete, kuInstalled, kuRename, kuModelsChanged, kuQuizStart, kuModelNotes } from './src/claws/kuai.mjs';
+import { isKu, KuRunner, kuRunners, kuSessionList, kuNewSession, kuShutdown, kuAcpRunning, kuInfo, kuExists, kuUsage, kuDelete, kuInstalled, kuRename, kuModelsChanged, kuQuizStart, kuModelNotes } from './src/claws/kuai.mjs';
 import { isIf, IfRunner, ifRunners, ifSessionList, ifNewSession, ifShutdown, ifAcpRunning, ifInfo, ifExists, ifDelete, ifInstalled, ifRename, ifModelsChanged } from './src/claws/iflow.mjs';
 import { isMm, MmRunner, mmRunners, mmSessionList, mmNewSession, mmShutdown, mmAcpRunning, mmInfo, mmExists, mmDelete, mmInstalled, mmSupported, mmUnsupportedReason, mmRename, mmModelsChanged } from './src/claws/minimax.mjs';
 import { isCb, CbRunner, cbRunners, cbSessionList, cbNewSession, cbShutdown, cbAcpRunning, cbInfo, cbExists, cbDelete, cbInstalled, cbRename, cbModelsChanged } from './src/claws/codebuddy.mjs';
@@ -586,6 +586,7 @@ const CLAWS = [
   infoClaw({ id: 'kuai', label: 'kuAi', logName: 'kuai', prefix: 'ku:', is: isKu, runners: kuRunners, cls: KuRunner,
     info: kuInfo, sessionList: kuSessionList, newSession: kuNewSession, installed: kuInstalled, running: kuAcpRunning, shutdown: kuShutdown, modelsChanged: kuModelsChanged, exists: kuExists,
     del: id => kuDelete(id, TRASH), rename: (id, title) => kuRename(id, title),
+    openExtra: r => ({ usage: kuUsage(r.id) }), newExtra: r => ({ usage: kuUsage(r.id) }),
   }),
   infoClaw({ id: 'iflow', label: 'iFlow', logName: 'iflow', prefix: 'if:', is: isIf, runners: ifRunners, cls: IfRunner,
     info: ifInfo, sessionList: ifSessionList, newSession: ifNewSession, installed: ifInstalled, running: ifAcpRunning, shutdown: ifShutdown, modelsChanged: ifModelsChanged, exists: ifExists,

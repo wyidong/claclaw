@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { AcpAgent, AcpRunner, localNames, clipTarget } from './acp.mjs';
 import { tilde, oneLine, readJson, writeJsonAtomic, hash16 } from '../util.mjs';
 import { DATA } from '../auth.mjs';
+import { dsRate } from './dsh.mjs';
 import { storeNow, STORE_GROUP, LIB, libModels, hostOf } from '../modelpick.mjs';
 
 const KU_PREFIX = 'ku:';
@@ -36,7 +37,7 @@ function parseFile(f, st) {
   const o = JSON.parse(fs.readFileSync(f, 'utf8'));
   const sid = String(o.sessionId || path.basename(f, '.json'));
   if (!validSid(sid)) return null;
-  return { id: sid, title: oneLine(o.title || '').slice(0, 100), cwd: String(o.cwd || ''), model: String(o.model || ''), updated: Date.parse(o.updatedAt) || st.mtimeMs, file: f };
+  return { id: sid, title: oneLine(o.title || '').slice(0, 100), cwd: String(o.cwd || ''), model: String(o.model || ''), updated: Date.parse(o.updatedAt) || st.mtimeMs, file: f, usage: feeOf(o.usage) };
 }
 function listRows() {
   const rows = [], seen = new Set();
@@ -68,6 +69,12 @@ export function kuSessionList({ busy = () => false } = {}) {
 }
 export const kuInfo = id => isKu(id) ? listRows().find(s => s.id === sidOf(id)) || null : null;
 export const kuExists = id => !!kuInfo(id);
+// 累计费用（标题栏 ID 后面那个 ≈¥，和 DeepSeek 会话同一个样子）：agent 只在 claclaw 给了单价的那几轮算钱；一轮都没算过就不显示
+const feeOf = u => u && typeof u === 'object' && Number.isFinite(u.cost) ? { messages: Number(u.n) || 0, costCny: Math.round(u.cost * 10000) / 10000,
+  tokens: { uncachedInputTokens: Math.max(0, (Number(u.in) || 0) - (Number(u.cr) || 0)), cacheReadTokens: Number(u.cr) || 0, cacheWriteTokens: Number(u.cw) || 0, outputTokens: Number(u.out) || 0 } } : null;
+export const kuUsage = id => kuInfo(id)?.usage || null;
+// 单价（元 / 百万 token）：现在只认 DeepSeek 官方的接口（按北京时间分闲时 / 高峰，和 DeepSeek 会话同一张价目表）
+const priceOf = (base, model) => /(^|\.)deepseek\.com$/i.test(hostOf(base)) && /deepseek/i.test(String(model || '')) ? dsRate(model, Date.now()) : null;
 
 // ---------- 走哪家 ----------
 // 记过的那家还在就用它；没记过：本机地址的排最前，再按模型库顺序
@@ -181,6 +188,10 @@ export function kuModelNotes(store = storeNow()) {
 
 export const COMMANDS = [
   { name: 'model', description: '切换模型（不带参数：列出可选模型）', hint: '<模型>', builtin: true },
+  { name: 'mode', description: '权限：每次问 / 改文件不问 / 只读（动手档才有；不带参数：列出可选项）', hint: '<权限>', builtin: true },
+  { name: 'status', description: '能力档、上下文、用量、项目说明……现在的状态', builtin: true },
+  { name: 'undo', description: '撤销 kuAi 最近一轮对文件的改动（写了文件名就只撤销那一个）', hint: '[文件]', builtin: true },
+  { name: 'export', description: '把整个会话导出成 Markdown 文件', builtin: true },
 ];
 
 // ---------- 打开的 kuAi 会话 ----------
@@ -195,10 +206,13 @@ export class KuRunner extends AcpRunner {
   // agent 自己给的问法（title）、确认条上显示什么（target：改文件时是改动的对比）、「不再问」那个选项上的字（always）
   permInfo(tc, known) {
     const i = super.permInfo(tc, known), m = tc?._meta || {}, str = v => typeof v === 'string' && v.trim() ? v.trim() : '';
-    return { ...i, ...(str(m.title) ? { title: str(m.title).slice(0, 80) } : {}), ...(str(m.target) ? { target: clipTarget(str(m.target)) } : {}), ...(str(m.always) ? { alwaysLabel: str(m.always).slice(0, 40), alwaysNote: '这个会话里这条命令不再询问' } : {}) };
+    return { ...i, ...(str(m.title) ? { title: str(m.title).slice(0, 80) } : {}), ...(str(m.target) ? { target: clipTarget(str(m.target)) } : {}), ...(str(m.always) ? { alwaysLabel: str(m.always).slice(0, 40), alwaysNote: str(m.alwaysNote).slice(0, 80) || '这个会话里这条命令不再询问' } : {}),
+      ...(str(m.full) ? { full: clipTarget(str(m.full), 200000) } : {}) };   // full：确认条上点「看全部」时显示的完整对比
   }
-  static cfgIds = { model: 'model' };
-  static cfgNames = { model: '模型' };
+  static cfgIds = { model: 'model', mode: 'mode' };
+  // 协同那一轮：「改文件不问」也算会问的模式（命令照样问），不让 acp.mjs 换模式、替用户点允许；agent 自己按 peer 每次都问
+  static askModes = ['default', 'read-only', 'edits'];
+  static cfgNames = { model: '模型', mode: '权限' };
   static ctxFromUsage = true; static titleFromAgent = true;
 
   constructor(id, opts) { super(id, opts); this.items = []; this.opts = opts; this.pid = pidOf(this.sid); this.agent = agentFor(this.pid); }
@@ -218,7 +232,11 @@ export class KuRunner extends AcpRunner {
   }
   beforePrompt(text, images) { this.items.push({ kind: 'user', text, images: images.length ? images : undefined, at: Date.now() }); }
   // 用户用的设备：kuAi 按它给对应系统的命令；协同 / 群里别人转来的那一轮：kuAi 的简单命令每条都要确认
-  promptMeta(dev, peer) { return dev || peer ? { ...(dev ? { device: dev } : {}), ...(peer ? { peer: true } : {}) } : null; }
+  // price：这一轮的单价（有才给，agent 拿它算钱）
+  promptMeta(dev, peer) {
+    const hit = this.hit(storeNow()), model = String(this.config?.find(o => o.id === 'model')?.currentValue || this.model || ''), price = hit ? priceOf(epOf(hit), model) : null;
+    return dev || peer || price ? { ...(dev ? { device: dev } : {}), ...(peer ? { peer: true } : {}), ...(price ? { price } : {}) } : null;
+  }
   get imageError() { return 'kuAi 进程是旧版本，还不收图片：重启 claclaw 后再试'; }
   // 每轮结束 agent 在 usage_update._meta.kuai 里带上速度：显示成一行小字（不进历史）
   handle(u) {
@@ -229,6 +247,8 @@ export class KuRunner extends AcpRunner {
     if (st.note) this.emit({ t: 'sys', text: '⚠️ ' + st.note });   // 没写完 / 被拦下：写明原因
     for (const t of Array.isArray(st.info) ? st.info : []) this.emit({ t: 'sys', text: 'ℹ️ ' + String(t) });   // 小测验测完了、这个会话降了档
     this.emit({ t: 'sys', text: statsLine(st) });
+    const fee = feeOf(st.usage);
+    if (fee) this.emit({ t: 'usage', usage: fee });
   }
 
   // 这个会话走的那家（不在了就默认那家）
@@ -277,13 +297,16 @@ export class KuRunner extends AcpRunner {
 }
 
 const num = (x, d) => Number(x).toFixed(d);
+const kTok = n => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
 export function statsLine(st) {
   const parts = [st.model || 'kuAi'];
   if (st.fill) parts.push('程序代跑 ' + st.fill);   // L1：模型只填了参数（或者参数由程序定，没问模型），结果是技能直接给的
   else if (st.ttft == null) parts.push('没有输出');
   else parts.push('首字 ' + num(st.ttft, st.ttft < 10 ? 2 : 1) + ' 秒');
   if (st.tps) parts.push(num(st.tps, st.tps < 10 ? 1 : 0) + ' tok/s');
+  if (st.tokens?.in) parts.push('输入 ' + kTok(st.tokens.in) + (st.tokens.cr ? '（缓存 ' + kTok(st.tokens.cr) + '）' : ''));
   if (st.outTokens) parts.push('输出 ' + st.outTokens + ' tok');
+  if (st.tokens?.cost != null) parts.push('≈¥' + (st.tokens.cost < 0.01 ? st.tokens.cost.toFixed(4) : st.tokens.cost.toFixed(2)));
   if (st.parts > 1) parts.push('分 ' + st.parts + ' 段');
   if (st.total != null) parts.push('共 ' + num(st.total, 1) + ' 秒');
   return parts.join(' · ');

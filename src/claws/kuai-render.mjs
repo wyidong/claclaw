@@ -82,3 +82,13 @@ export function renderResult({ used, outs, docs = [], native }, style = 'plain')
   const doc = docs.map(k => '\n\n[' + k.name + ' 的说明（你没读过，照里面的「怎么回复」回复）]\n' + k.md).join('');
   return (used ? '[技能结果]\n' : '[命令结果]\n') + outs.map(o => '$ ' + o.line + '\n' + o.text).join('\n\n') + doc + '\n\n' + tail;
 }
+
+// 会话目录里的项目说明（AGENTS.md / CLAUDE.md）：放在系统提示最后。是用户项目自带的文件，不是 claclaw 的规矩——写明冲突时以上面的为准
+// n：{ name（文件名）, text（已经按预算截好的）, cut（截掉了多少 token，没截是 0） }
+export function renderNote(n, style = 'plain') {
+  const lead = `会话目录里的 ${n.name}（这个项目自带的说明，照着做；和上面 claclaw 的规矩冲突时以上面的为准）`;
+  const tail = n.cut ? `\n（后面还有约 ${n.cut} token 没放进来；要看就 read ${n.name}）` : '';
+  if (style === 'xml') return `<project_notes file="${attr(n.name)}">\n${lead}\n\n${n.text}${tail}\n</project_notes>`;
+  if (style === 'md') return `## 项目说明（${n.name}）\n${lead}\n\n<project_notes>\n${n.text}${tail}\n</project_notes>`;
+  return `${lead}：\n${n.text}${tail}`;
+}

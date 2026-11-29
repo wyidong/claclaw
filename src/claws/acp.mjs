@@ -628,7 +628,8 @@ export class AcpRunner {
       t: 'perm.request', requestId, toolUseID: tc.toolCallId, name: info.name,
       title: info.title || null, displayName: info.name, description: '', target: info.target,   // title：agent 自己给的问法（kuAi：「允许安装 DeepSeek Harness？」）；没给网页按「允许运行这条命令？」显示
       reason: info.reason || '', canAlways: opts.some(o => o.kind === 'allow_always'), defaultToNo: false,
-      ...(info.alwaysLabel ? { alwaysLabel: info.alwaysLabel, alwaysNote: info.alwaysNote || '' } : {}),   // 「不再问」那个选项上的字、点了以后提示的那一句（agent 自己给的；没给网页按「本会话内同类操作都不再询问」）
+      ...(info.alwaysLabel ? { alwaysLabel: info.alwaysLabel, alwaysNote: info.alwaysNote || '' } : {}),
+      ...(info.full ? { full: info.full } : {}),   // 确认条上显示不全时，「看全部」展开的完整内容（kuAi 的改动对比）   // 「不再问」那个选项上的字、点了以后提示的那一句（agent 自己给的；没给网页按「本会话内同类操作都不再询问」）
     };
     const show = (peerKey) => {
       this.pending.set(requestId, { rpcId, opts, req, peerKey });
