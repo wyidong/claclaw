@@ -1413,25 +1413,23 @@ test('kuAi 只读工具：一轮里 L3 最多用 8 次（L2 是 4 次）；工�
     // 窗口 16000：回复留 4096，剩下的装系统提示、历史和工具结果。每条结果最多 4000 token（也不超过剩下的六成），越往后给得越少，最后不再跑
     const n3 = (await c.rpc('session/new', { cwd: work })).result;
     await say(c, n3.sessionId, '把 big.txt 读一遍');
-    const results = greedy.reqs.at(-1).messages.filter(x => x.role === 'tool').map(x => x.content);
+    // 快满了先把早先的结果收起成一行接着读（六期），每一次请求加起来都不超过窗口里留给对话的；读满 8 次为止
     const est = t => { let k = 0; for (const ch of t) k += ch.charCodeAt(0) > 255 ? 1 : 0.29; return Math.ceil(k); };
-    const sizes = results.map(est);
-    assert.ok(sizes[0] > 3000 && sizes[0] <= 4100, '第一条 ' + sizes[0]);
-    assert.ok(sizes.every((s, i) => i === 0 || s <= sizes[i - 1] + 100) && sizes.at(-2) < 1000, '到了上限以后越给越少：' + sizes.join(','));
-    assert.match(results.at(-1), /^\[claclaw\] 这一轮查到的内容已经快把上下文占满了，这次没有再跑。用已经拿到的结果回答用户/);
+    const toolsOf = j => j.messages.filter(x => x.role === 'tool').map(x => x.content);
+    const first = toolsOf(greedy.reqs[1])[0], second = toolsOf(greedy.reqs[2])[1];
+    assert.ok(est(first) > 3000 && est(first) <= 4100, '第一条 ' + est(first));
+    assert.match(first, /^\[命令结果\]\n\$ read big\.txt\nbig\.txt（第 1–\d+ 行，共 1000 行）\n1\t第 1 行：/);
+    assert.match(second, /^\[命令结果\]\n\$ read big\.txt \d+-\d+\nbig\.txt（第 \d+–\d+ 行/);                    // 接着上一段读
     const sysTok = est(greedy.reqs[0].messages[0].content);
-    assert.ok(sysTok + sizes.reduce((x, y) => x + y, 0) < 16000 - 4096, '加起来没超过窗口里留给对话的：' + (sysTok + sizes.reduce((x, y) => x + y, 0)));
-    assert.match(results[0], /^\[命令结果\]\n\$ read big\.txt\nbig\.txt（第 1–\d+ 行，共 1000 行）\n1\t第 1 行：/);
-    assert.match(results[1], /^\[命令结果\]\n\$ read big\.txt \d+-\d+\nbig\.txt（第 \d+–\d+ 行/);                    // 接着上一段读
-    assert.equal(runOf(dir, n3.sessionId).packed, true);
-    assert.equal(textOf(c.updates), '只看了一部分。');
+    for (const j of greedy.reqs) { const sum = toolsOf(j).map(est).reduce((x, y) => x + y, 0); assert.ok(sysTok + sum < 16000 - 4096, '加起来没超过窗口里留给对话的：' + (sysTok + sum)); }
+    assert.match(toolsOf(greedy.reqs.at(-1))[0], /^\[claclaw\] 这条结果早先看过，为了给后面腾地方收起了/);
+    assert.ok(runOf(dir, n3.sessionId).shrunk >= 1); assert.equal(runOf(dir, n3.sessionId).steps, 8);
     // 不知道窗口的（云上、模型库里没填）：一轮里结果的总量按档封顶（L3 是 16000 token），到了也不再跑
     const n4 = (await big.rpc('session/new', { cwd: work })).result;
     greedy.reqs.length = 0;
     await say(big, n4.sessionId, '把 big.txt 读一遍');
-    const all = greedy.reqs.at(-1).messages.filter(x => x.role === 'tool').map(x => est(x.content));
-    assert.ok(all.reduce((x, y) => x + y, 0) <= 16500 && all[0] <= 4100, all.join(','));
-    assert.equal(runOf(dir, n4.sessionId).packed, true);
+    for (const j of greedy.reqs) { const all = toolsOf(j).map(est); assert.ok(all.reduce((x, y) => x + y, 0) <= 16500 && (all[0] || 0) <= 4100, all.join(',')); }
+    assert.ok(runOf(dir, n4.sessionId).shrunk >= 1);
   } finally { a.stop(); a2.stop(); c.stop(); big.stop(); many.srv.close(); greedy.srv.close(); }
 });
 
@@ -1648,7 +1646,7 @@ test('kuAi 动手（L4）：模型库里设到这一档才给——write / edit 
     assert.match(sys, /你能用下面的工具在 claclaw 所在的电脑上读文件、改文件、跑命令；工具做不了的，给出具体命令或步骤让用户自己做。/);
     assert.match(sys, /\n动手（每一次都要用户在网页上点确认，点了才做）：write 工具：[^\n]+；edit 工具：[^\n]+；清单外的命令、带管道或重定向的命令：照常写在 claw 里，经 sh 跑，最多跑 120 秒(（在沙箱里跑：只能写会话目录和临时目录，主目录下隐藏的文件、放密钥和登录状态的目录读不了，ps、lsof、open 用不了）)?；一条命令最多 2000 字、40 行，长的先用 write 写成脚本再跑；要留在后台的进程把输出写进文件（> x\.log 2>&1 &）；undo：/);
     assert.match(sys, /别的命令也能跑，要用户点确认（见下面的「动手」）。/); assert.match(sys, /一轮最多 20 次/);
-    assert.match(sys, /改文件之前先 read 要改的那一段[^\n]+只能改会话目录里的文件。用户没让动的不要动；用户没点允许就停下来问他想怎么做/);
+    assert.match(sys, /改文件之前先 read 要改的那一段[^\n]+只能改会话目录里的文件。用户让你改、让你跑的，直接调工具：确认条由网页弹，不要先在回答里问[^\n]+用户没让动的不要动；用户没点允许就停下来问他想怎么做/);
     assert.equal(m.reqs[0].max_tokens, 8192);
     // 1 edit：确认条上是对比，点了才改；原来的那份进了回收站
     const ask1 = a.asks[0];
@@ -1914,10 +1912,10 @@ test('kuAi 动手（评审补的）：key 从 initialize 给、不放环境变�
   } finally { a.stop(); m.srv.close(); }
 });
 
-test('kuAi 动手（评审补的）：write 的内容也占窗口——快满了做完手上这一个就不再调；undo 点了确认以后再查一遍位置（等确认时上一级目录被换成了指向外面的链接：不动）', { timeout: 60000, skip: WIN }, async () => {
+test('kuAi 动手（评审补的）：write 的内容也占窗口——快满了先把早先写的内容收起（六期），每次请求都不超窗口；undo 点了确认以后再查一遍位置（等确认时上一级目录被换成了指向外面的链接：不动）', { timeout: 60000, skip: WIN }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), { home, work } = workHome(), out = path.join(home, 'outdir');
   const big = '这一行是为了把窗口占满\n'.repeat(1000);   // 一个文件一万多 token
-  const m = await toolModel((j, n) => toolMsgs(j).some(x => /上下文快满了/.test(x)) ? '先写到这。' : { calls: [W('f' + n + '.txt', big)] });
+  const m = await toolModel((j, n) => n > 8 ? '先写到这。' : { calls: [W('f' + n + '.txt', big)] });
   const m2 = await toolModel((j, n) => n === 1 ? { calls: [W('sub/n.txt', 'NEW\n')] } : n === 2 ? { calls: [['undo']] } : '没撤成。');
   const env = { HOME: home, KUAI_DIR: dir, KUAI_TRASH: path.join(dir, 'trash'), KUAI_CMDS: '1', KUAI_MODELS: 'deepseek-flash', KUAI_MODEL: 'deepseek-flash', KUAI_MODEL_INFO: JSON.stringify({ 'deepseek-flash': { tier: 4, ctx: 64000 } }) };
   const a = startAgent({ ...env, KUAI_BASE_URL: m.url });
@@ -1930,11 +1928,12 @@ test('kuAi 动手（评审补的）：write 的内容也占窗口——快满了
     await a.rpc('initialize', {}); await b.rpc('initialize', {});
     const n = (await a.rpc('session/new', { cwd: work })).result;
     await say(a, n.sessionId, '写一堆文件');
-    const k = m.reqs.findIndex(j => toolMsgs(j).some(x => /上下文快满了/.test(x)));
-    assert.ok(k >= 3 && k <= 6, '写了 ' + k + ' 个');   // 64k 的窗口装得下四五个，不会一直写到 20 次
-    assert.match(toolMsgs(m.reqs[k])[0], /^已新建 f\d\.txt（1000 行）。\n\[claclaw\] 这一轮的上下文快满了，不要再调工具。告诉用户做到哪了、还剩什么没做。$/);
-    assert.equal(m.reqs.length, k + 1); assert.equal(fs.existsSync(path.join(work, 'f' + k + '.txt')), true);
-    const run = runOf(dir, n.sessionId); assert.equal(run.packed, true); assert.equal(run.ctx, 64000);
+    // 64k 的窗口原来只装得下四五个；早先写的内容收起成一句话以后 8 个都写了，每次请求都没超窗口
+    const est = t => { let k = 0; for (const ch of t) k += ch.charCodeAt(0) > 255 ? 1 : 0.29; return Math.ceil(k); };
+    for (const j of m.reqs) assert.ok(est(JSON.stringify(j.messages)) < 64000 - 8192, '超窗口了：' + est(JSON.stringify(j.messages)));
+    for (let i = 1; i <= 8; i++) assert.equal(fs.existsSync(path.join(work, 'f' + i + '.txt')), true);
+    assert.ok(m.reqs.some(j => JSON.stringify(j.messages).includes('这次写入的内容很长，为了腾地方收起了')));
+    const run = runOf(dir, n.sessionId); assert.ok(run.shrunk >= 1); assert.equal(run.ctx, 64000); assert.equal(textOf(a.updates), '先写到这。');
     // undo
     const n2 = (await b.rpc('session/new', { cwd: work })).result;
     await say(b, n2.sessionId, '建一个再撤销');
@@ -2222,4 +2221,156 @@ test('kuAi 五期（评审补的）：网上内容写成的文件，换个名字
     const st = b.updates.filter(u => u.sessionUpdate === 'usage_update').at(-1)._meta.kuai;
     assert.equal(st.tokens.cr, 900); assert.ok(Math.abs(st.tokens.cost - (100 * 1 + 900 * 0.02 + 10 * 4) / 1e6) < 1e-12);
   } finally { b.stop(); srv.close(); }
+});
+
+// ---------- 六期：长对话 ----------
+// 假服务：压摘要的请求回一段摘要（st.fail 时回 500）；普通请求回 ok；消息条数超过 st.limit 就回 400「上下文超了」
+const isSum = j => /把下面这段对话压成一份摘要/.test(String(j.messages.at(-1)?.content || ''));
+function sumModel() {
+  const reqs = [], st = { fail: false, limit: Infinity, err: '' };
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', d => b += d); req.on('end', () => {
+      const j = JSON.parse(b); reqs.push(j);
+      const sum = isSum(j);
+      if (sum && st.fail) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'boom' } })); }
+      if (!sum && st.err) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: st.err } })); }
+      if (!sum && j.messages.length > st.limit) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: "This model's maximum context length is 5000 tokens. However, your messages resulted in 9000 tokens." } })); }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: sum ? '- 用户在做 alpha 项目，文件叫 alpha.txt' : 'ok' }, finish_reason: 'stop' }] }) + '\n\n');
+      res.write('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 10 } }) + '\n\n');
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  return new Promise(r => srv.listen(0, '127.0.0.1', () => r({ srv, reqs, st, url: 'http://127.0.0.1:' + srv.address().port + '/v1' })));
+}
+const sessFile = (dir, sid) => JSON.parse(fs.readFileSync(path.join(dir, sid + '.json'), 'utf8'));
+
+test('kuAi 六期：超预算先把要丢的几轮压成摘要（接在第一条用户消息前面、每行带 │；压缩请求不带工具）；摘要没写成照旧丢；/compact 手动压', { timeout: 60000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), m = await sumModel();
+  const a = startAgent({ KUAI_BASE_URL: m.url, KUAI_DIR: dir, KUAI_BUDGET: '2000', KUAI_SUM: '1' });
+  try {
+    await a.rpc('initialize', {});
+    const sid = (await a.rpc('session/new', { cwd: os.tmpdir() })).result.sessionId, long = '字'.repeat(500);
+    await say(a, sid, '我在做 alpha 项目，文件叫 alpha.txt。' + long);
+    for (let i = 1; i < 6; i++) await say(a, sid, long + i);
+    const sums = m.reqs.filter(isSum), plain = m.reqs.filter(j => !isSum(j));
+    assert.ok(sums.length >= 1, '压过摘要');
+    assert.equal(sums[0].tools, undefined);
+    assert.match(sums[0].messages.at(-1).content, /\n用户│ 我在做 alpha 项目/);
+    assert.match(sums[0].messages.at(-1).content, /\n助手│ ok/);
+    const first = plain.at(-1).messages[1];
+    assert.equal(first.role, 'user');
+    assert.match(first.content, /^\[前面的对话太长，已经压成了下面的摘要/);
+    assert.match(first.content, /│ - 用户在做 alpha 项目，文件叫 alpha\.txt/);
+    assert.match(sessFile(dir, sid).sum.text, /alpha\.txt/);
+    assert.ok(a.updates.some(u => u.sessionUpdate === 'tool_call' && u.title === '压缩前面的对话'));
+    assert.ok(a.updates.some(u => u.sessionUpdate === 'usage_update' && (u._meta?.kuai?.info || []).some(x => /压成了摘要/.test(x))));
+    assert.equal(textOf(a.updates).includes('出错'), false);
+    // 摘要服务出错：照旧丢掉，原来的摘要留着，这一轮照常答
+    m.st.fail = true;
+    const from0 = sessFile(dir, sid).from;
+    for (let i = 6; i < 12; i++) await say(a, sid, long + i);
+    assert.ok(sessFile(dir, sid).from > from0);
+    assert.match(sessFile(dir, sid).sum.text, /alpha/);
+    assert.ok(a.updates.some(u => u.sessionUpdate === 'usage_update' && (u._meta?.kuai?.info || []).some(x => /摘要没写成/.test(x))));
+    assert.match(m.reqs.at(-1).messages[1].content, /\[摘要完；摘要之后还有 \d+ 轮没压进来，也不发给你了，下面是之后的对话\]/);   // 漏掉的写明
+    m.st.fail = false;
+    // /compact：最近一轮不动，前面的压成摘要
+    const s2 = (await a.rpc('session/new', { cwd: os.tmpdir() })).result.sessionId;
+    for (const q of ['q1', 'q2', 'q3']) await say(a, s2, q);
+    a.updates.length = 0;
+    await say(a, s2, '/compact');
+    assert.match(textOf(a.updates), /前 2 轮压成了约 \d+ token 的摘要/);
+    a.updates.length = 0;
+    await say(a, s2, '/compact');
+    assert.match(textOf(a.updates), /没有可压的：发给模型的只有最近这一轮（前面的已经是摘要了）/);
+    m.reqs.length = 0;
+    await say(a, s2, 'q4');
+    const ms = m.reqs.at(-1).messages;
+    assert.deepEqual(ms.map(x => x.role), ['system', 'user', 'assistant', 'user']);
+    assert.match(ms[1].content, /^\[前面的对话太长[\s\S]*\nq3$/);
+  } finally { a.stop(); m.srv.close(); }
+});
+
+test('kuAi 六期：接口报「上下文超了」——记下它说的窗口，丢掉前面的对话再试一次，这一轮照常答', { timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), m = await sumModel();
+  const a = startAgent({ KUAI_BASE_URL: m.url, KUAI_DIR: dir });
+  try {
+    await a.rpc('initialize', {});
+    const sid = (await a.rpc('session/new', { cwd: os.tmpdir() })).result.sessionId;
+    for (const q of ['q1', 'q2', 'q3']) await say(a, sid, q);
+    // 说的是 max_tokens 配大了：不算上下文超了，不丢历史
+    for (const err of ['Invalid max_tokens value, the valid range of max_tokens is [1, 8192]', 'max_tokens: 40000 > 32000, which is the maximum allowed number of output tokens']) {
+      m.st.err = err;
+      assert.ok((await say(a, sid, 'x')).error);
+      assert.equal(sessFile(dir, sid).from, 0);
+    }
+    m.st.err = '';
+    m.st.limit = 4; a.updates.length = 0;
+    await say(a, sid, 'q4');
+    assert.equal(textOf(a.updates), 'ok');
+    assert.ok(m.reqs.at(-1).messages.length <= 4);
+    assert.match(runOf(dir, sid).overflow, /maximum context length/);
+    const learned = JSON.parse(fs.readFileSync(path.join(dir, '.learned'), 'utf8'));
+    assert.ok(Object.entries(learned).some(([k, v]) => /qwen3:1\.7b$/.test(k) && v.ctx === 5000), '记下了窗口');
+    // 再试一次还是超：照常报错（只试一次）
+    m.st.limit = 0;
+    const r = await say(a, sid, 'q5');
+    assert.ok(r.error, '报错');
+  } finally { a.stop(); m.srv.close(); }
+});
+
+test('kuAi 六期：一轮里工具结果快把地方占满——先把早先的结果收起成一行，接着干；收起的再查不算重复', { timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), { home, work } = workHome();
+  const m = await toolModel((j, n) => n <= 7 ? { calls: [['read big.txt ' + ((n - 1) * 100 + 1) + '-' + n * 100]] } : n === 8 ? { calls: [['read big.txt 1-100']] } : '读完了。');
+  const a = startAgent({ HOME: home, KUAI_BASE_URL: m.url, KUAI_DIR: dir, KUAI_CMDS: '1', KUAI_MODELS: 'deepseek-flash', KUAI_MODEL: 'deepseek-flash', KUAI_MODEL_INFO: JSON.stringify({ 'deepseek-flash': { tier: 3, ctx: 128000 } }) });
+  try {
+    await a.rpc('initialize', {});
+    const sid = (await a.rpc('session/new', { cwd: work })).result.sessionId;
+    await say(a, sid, '从头读到尾');
+    const all = m.reqs.map(j => JSON.stringify(j.messages));
+    assert.ok(!all.some(t => t.includes('快把上下文占满了')), '没有因为放不下停下');
+    assert.ok(all.some(t => t.includes('这条结果早先看过，为了给后面腾地方收起了')), '早先的收起了');
+    assert.equal(runOf(dir, sid).steps, 8);
+    assert.ok(runOf(dir, sid).shrunk >= 1);
+    assert.match(m.reqs[8].messages.at(-1).content, /第 1 行/);   // 收起过的再读一遍：照常跑
+    assert.equal(textOf(a.updates), '读完了。');
+  } finally { a.stop(); m.srv.close(); }
+});
+
+test('kuAi 六期：经 shell 的命令边跑边把输出推给网页；输出太长留头尾（出错多在最后）', { timeout: 60000, skip: WIN }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), { home, work } = workHome(), m = await queueModel();
+  const a = startAgent({ HOME: home, KUAI_BASE_URL: m.url, KUAI_DIR: dir, KUAI_TRASH: path.join(dir, 'trash'), KUAI_CMDS: '1', KUAI_LIVE_MS: '200', KUAI_MODELS: 'deepseek-flash', KUAI_MODEL: 'deepseek-flash', KUAI_MODEL_INFO: JSON.stringify({ 'deepseek-flash': { tier: 4, ctx: 128000 } }) });
+  try {
+    await a.rpc('initialize', {});
+    const sid = (await a.rpc('session/new', { cwd: work })).result.sessionId;
+    m.q.push({ calls: [['for i in 1 2 3 4; do echo line$i; sleep 0.3; done']] }, { calls: [['seq 1 30000 | cat']] });
+    await say(a, sid, '跑一下');
+    const live = a.updates.filter(u => u.sessionUpdate === 'tool_call_update' && u.status === 'in_progress').map(u => u.content[0].content.text);
+    assert.ok(live.some(t => /line1/.test(t) && !/line4/.test(t)), '跑到一半就看得到');
+    const res = m.reqs[2].messages.at(-1).content;
+    assert.ok(/\$ seq 1 30000 \| cat\n1\n2\n/.test(res), '开头在');
+    assert.ok(/中间省略了 \d+ 字/.test(res), '写明省略了');
+    assert.ok(/\n29999\n30000/.test(res), '结尾在');
+  } finally { a.stop(); m.srv.close(); }
+});
+
+test('kuAi 六期（实测补的）：动手档一次工具都没调、回答却说做完了——提醒用户，下一轮告诉模型其实没做；问答不算', { timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuai-sess-')), { home, work } = workHome(), m = await queueModel();
+  const a = startAgent({ HOME: home, KUAI_BASE_URL: m.url, KUAI_DIR: dir, KUAI_CMDS: '1', KUAI_MODELS: 'deepseek-flash', KUAI_MODEL: 'deepseek-flash', KUAI_MODEL_INFO: JSON.stringify({ 'deepseek-flash': { tier: 4, ctx: 128000 } }) });
+  try {
+    await a.rpc('initialize', {});
+    const sid = (await a.rpc('session/new', { cwd: work })).result.sessionId;
+    m.q.push('加好了，npm test 跑完 3 个用例全过。');
+    await say(a, sid, '再加一个测试然后跑测试');
+    assert.ok((kuaiStats(a.updates).info || []).some(x => /一次工具都没调/.test(x)));
+    assert.equal(runOf(dir, sid).fake, true);
+    m.q.push('好的。');
+    await say(a, sid, '那现在呢');
+    assert.match(lastMsg(m.reqs.at(-1)), /^\[claclaw\] 你上一轮一次工具都没调[\s\S]*那现在呢$/);
+    a.updates.length = 0;
+    m.q.push('total 是把单价乘数量加起来再算税。');
+    await say(a, sid, 'total 怎么算的');
+    assert.ok(!(kuaiStats(a.updates).info || []).some(x => /一次工具都没调/.test(x)));
+  } finally { a.stop(); m.srv.close(); }
 });

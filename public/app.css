@@ -559,6 +559,7 @@ html.emb #pushBtn,html.emb #pushLocal,html.emb #pushTip{display:none!important} 
 .diff .a{background:var(--add-bg)}
 .diff .d{background:var(--del-bg)}
 .out{margin:0;padding:10px 12px;font-family:var(--mono);font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-all}
+.out.live{max-height:40vh;overflow:auto;opacity:.85}
 
 #dock{background:var(--surface);padding:10px 12px calc(max(env(safe-area-inset-bottom,0px),var(--sab,0px)) + 7px)}
 /* ════ 公共 · 输入区上的权限确认、选择题面板 ════ */

@@ -18,6 +18,18 @@ function cutAt(t, n) {
   return -1;
 }
 // 截到大约 n 个 token：尽量断在行尾；截了就说还有多少没给
+// 留头尾、去中间（命令的输出：出错多在最后几行）：开头 40%、结尾 60%
+export function capEnds(t, n) {
+  t = String(t ?? '');
+  if (tok(t) <= n) return t;
+  const h = cutAt(t, Math.max(1, Math.floor(n * 0.4))), hn = t.lastIndexOf('\n', h), head = t.slice(0, hn > h * 0.7 ? hn : h);
+  let x = 0, j = t.length;
+  const lim = Math.max(1, n * 0.6 - 20);
+  while (j > head.length) { x += t.charCodeAt(j - 1) > 255 ? 1 : 0.29; if (x > lim) break; j--; }
+  if (j > head.length && /[\udc00-\udfff]/.test(t[j] || '')) j++;   // 别从一个字的半截开始
+  const nl = t.indexOf('\n', j); if (nl >= 0 && nl - j < 200) j = nl + 1;
+  return head + '\n…（中间省略了 ' + (j - head.length) + ' 字）…\n' + t.slice(j);
+}
 export function capTok(t, n, more = '') {
   t = String(t ?? '');
   const i = cutAt(t, Math.max(1, n));

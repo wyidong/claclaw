@@ -627,6 +627,8 @@ var I18N={dict:{
 "能力档、上下文、用量、项目说明……现在的状态":"Current status: tier, context, usage, project notes…",
 "撤销 kuAi 最近一轮对文件的改动（写了文件名就只撤销那一个）":"Undo kuAi's file changes from its latest turn (give a file name to undo just that one)",
 "把整个会话导出成 Markdown 文件":"Export the whole session as a Markdown file",
+"把前面的对话压成摘要（最近一轮不动），之后发给模型的少了":"Compress earlier conversation into a summary (latest turn kept) so less is sent to the model",
+"压缩前面的对话":"Compacting earlier conversation",
 "本会话内同类操作都不再询问":"Don't ask again for similar actions in this session",
 "本机":"This computer",
 "本机 OpenClaw 网关的会话":"Sessions of this computer's OpenClaw gateway",

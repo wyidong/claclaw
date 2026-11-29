@@ -2377,6 +2377,8 @@ function toolCard(name,target){
     el:el,
     status:function(k,t){el.dataset.k=k;el.querySelector('.ts').textContent=t;tgUpdate(el.closest('.tgroup'));scrollDown()},
     add:function(node){body.appendChild(node);scrollDown()},
+    live:function(t){var p=body.querySelector('.out.live');if(!p){p=outNode('');p.classList.add('live');body.appendChild(p);el.classList.add('open')}p.textContent=t;p.scrollTop=p.scrollHeight;scrollDown()},
+    unlive:function(){var p=body.querySelector('.out.live');if(p)p.remove()},
     open:function(){el.classList.add('open');scrollDown()},
     collapse:function(){el.classList.remove('open')},
     hasBody:function(){return body.childNodes.length>0}
@@ -2563,6 +2565,7 @@ function finishCard(c,output,isError){
     fs.forEach(function(f){if(pics.length>1&&SENT_PIC.test(f[0])){if(!put){els.push(picStack(pics));put=true}}else els.push(sentCard(f))});
     (c.el.closest('.tgroup')||c.el).after.apply(c.el.closest('.tgroup')||c.el,els);scrollDown();
   }
+  if(c.unlive)c.unlive();
   if(output&&output.trim())c.add(outNode(output));
   c.status(isError?'no':'ok',isError?'出错':(c.stat||'完成'));
   c.collapse();
@@ -3121,6 +3124,10 @@ function onEvent(m){
   case 'tool.start':
     if(!cards[m.id]){var c=newCard(m);c.status('run','运行中')}
     if(busy)think('运行 '+m.name);
+    break;
+  case 'tool.progress':   // 命令还在跑：卡片里显示目前的输出（只留一块，后来的盖掉前面的）
+    var c3=cards[m.id];
+    if(c3&&c3.live)c3.live(m.output);
     break;
   case 'tool.result':
     var c2=cards[m.id];

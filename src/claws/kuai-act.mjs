@@ -121,10 +121,10 @@ export const hasSandbox = () => process.platform === 'darwin' && fs.existsSync(S
 // 跑一条命令：{ code, out, note }。超时、输出太多、停掉这一轮：连它起的子进程一起杀（另起进程组；它自己又另起了进程组的杀不到）。
 // sandbox：true（只拦 deny 里的路径）或者 sbProfile 的那个对象；只在 macOS 有
 const LATE_MAX = 1024 * 1024;   // 命令返回以后，它留在后台的进程还能往输出里写多少（超了就把管道关掉）
-export function runShell(line, { cwd, env, signal, ms = 120000, maxOut = 100000, sandbox = false, deny = [], shell = '' } = {}) {
+export function runShell(line, { cwd, env, signal, ms = 120000, maxOut = 100000, sandbox = false, deny = [], shell = '', onData = null } = {}) {
   return new Promise(res => {
     const win = process.platform === 'win32';
-    let out = '', note = '', done = false, killed = false, late = 0, p;
+    let out = '', note = '', done = false, killed = false, late = 0, p, res0 = () => out;
     const sh = shell || (win ? '' : '/bin/sh');
     try {
       p = win && !sh ? spawn(line, { cwd, env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -134,14 +134,25 @@ export function runShell(line, { cwd, env, signal, ms = 120000, maxOut = 100000,
     const kill = () => { killed = true; try { if (win) p.kill('SIGKILL'); else process.kill(-p.pid, 'SIGKILL'); } catch { try { p.kill('SIGKILL'); } catch {} } };
     // 不再读它的输出：还占着管道的进程（没杀到的、不停往外写的）再写就收到 SIGPIPE
     const shut = () => { try { p.stdout.destroy(); p.stderr.destroy(); } catch {} };
-    const fin = code => { if (done) return; done = true; clearTimeout(to); signal?.removeEventListener?.('abort', kill); if (killed) shut(); res({ code, out, note }); };
+    const fin = code => { if (done) return; done = true; clearTimeout(to); signal?.removeEventListener?.('abort', kill); if (killed) shut(); res({ code, out: res0(), note }); };
     const to = setTimeout(() => { note = '超过 ' + Math.ceil(ms / 1000) + ' 秒，停掉了；它自己另外起的后台进程可能还留着'; kill(); }, ms);
     if (signal?.aborted) kill(); else signal?.addEventListener?.('abort', kill, { once: true });
+    // 输出多了留头尾：开头 maxOut / 2 字，结尾一直滚动着留最后 maxOut / 2 字（出错多在最后）；总共写了 maxOut 的 50 倍还没完就停掉（死循环往外写）
+    // 结尾存成一块块的，攒到两倍再拼起来截一次（不每来一块就复制一遍）；切点不落在一个字的半截（emoji 这类占两个码元）
+    let parts = [], plen = 0, gone = 0, total = 0;
+    const half = Math.floor(maxOut / 2), lowAt = (t, i) => /[\udc00-\udfff]/.test(t[i] || '');
+    const cutTail = () => { let t = parts.join(''), i = Math.max(0, t.length - half); if (lowAt(t, i)) i++; gone += i; t = t.slice(i); parts = [t]; plen = t.length; return t; };
+    const all = () => { const t = plen > half ? cutTail() : parts.join(''); return gone ? out + '\n…（中间省略了 ' + gone + ' 字）…\n' + t : out + t; };
+    res0 = () => all();
     const take = d => {
       // 命令已经返回了：它留在后台的进程（用户要的服务这类）接着写的不要了；写得太多就关管道，不能让它把这个进程拖着空转
       if (done) { late += d.length; if (late > LATE_MAX) shut(); return; }
-      if (out.length >= maxOut) return;
-      out += d; if (out.length >= maxOut) { note = '输出太多，停掉了'; kill(); }
+      if (killed) return;
+      total += d.length;
+      if (out.length < half) { let k = half - out.length; if (k < d.length && lowAt(d, k)) k--; out += d.slice(0, k); d = d.slice(k); }
+      if (d) { parts.push(d); plen += d.length; if (plen > half * 2) cutTail(); }
+      if (total > maxOut * 50) { note = '输出太多，停掉了'; kill(); }
+      onData?.(all);   // 边跑边看：给的是取输出的函数，用的时候（每秒一次）才拼
     };
     p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
     p.stdout.on('data', take); p.stderr.on('data', take);

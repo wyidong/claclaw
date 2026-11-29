@@ -568,6 +568,11 @@ export class AcpRunner {
         const target = toolTarget(t.args);
         const done = u.status === 'completed' || u.status === 'failed';
         if (!t.started && (target || done || (u.sessionUpdate === 'tool_call' && !this.constructor.waitArgs))) this.toolStart(u.toolCallId, t, target, u.kind);
+        // 还在跑、agent 推来目前的输出（kuAi 跑命令时每秒一次）：网页上卡片里边跑边显示；结束时以最后那份为准
+        if (!done && this.constructor.liveOut && t.started && !t.finished && !this.replaying && u.status === 'in_progress' && Array.isArray(u.content)) {
+          const out = toolOutput(u);
+          if (out) this.emit({ t: 'tool.progress', id: u.toolCallId, output: out });
+        }
         if (done && !t.finished && t.item) {
           t.finished = true;
           const out = toolOutput(u);

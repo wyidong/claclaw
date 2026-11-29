@@ -192,6 +192,7 @@ export const COMMANDS = [
   { name: 'status', description: '能力档、上下文、用量、项目说明……现在的状态', builtin: true },
   { name: 'undo', description: '撤销 kuAi 最近一轮对文件的改动（写了文件名就只撤销那一个）', hint: '[文件]', builtin: true },
   { name: 'export', description: '把整个会话导出成 Markdown 文件', builtin: true },
+  { name: 'compact', description: '把前面的对话压成摘要（最近一轮不动），之后发给模型的少了', builtin: true },
 ];
 
 // ---------- 打开的 kuAi 会话 ----------
@@ -213,7 +214,7 @@ export class KuRunner extends AcpRunner {
   // 协同那一轮：「改文件不问」也算会问的模式（命令照样问），不让 acp.mjs 换模式、替用户点允许；agent 自己按 peer 每次都问
   static askModes = ['default', 'read-only', 'edits'];
   static cfgNames = { model: '模型', mode: '权限' };
-  static ctxFromUsage = true; static titleFromAgent = true;
+  static ctxFromUsage = true; static titleFromAgent = true; static liveOut = true;
 
   constructor(id, opts) { super(id, opts); this.items = []; this.opts = opts; this.pid = pidOf(this.sid); this.agent = agentFor(this.pid); }
   get openMethod() { return 'session/load'; }
