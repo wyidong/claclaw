@@ -75,3 +75,42 @@ test('工具卡片：目标和改动', () => {
   assert.equal(h.toolDiff('Bash', { command: 'ls' }), null);
   assert.equal(h.peerPreview('【claclaw 协同 · 来自对方：小王 · 某机（你的会话 ID：x）】\n你好呀'), '「小王· 你好呀');
 });
+
+// 手动 /compact 时 Claude Code 会把上一次压缩分界之后的一段记录原样（同样的 uuid）再写一遍到文件末尾，后面才是新的分界。
+// 那段重复的不能再显示一遍（原来增量解析时会把几天前的旧回合插到新分界前面，看着像中间的回合丢了），也不能多出一行「已压缩」
+test('压缩时文件里重写了一遍旧记录（同 uuid）：不重复显示，增量 == 全量', async () => {
+  const ID3 = '33333333-3333-4333-8333-333333333333', ID4 = '44444444-4444-4444-8444-444444444444';
+  const make = id => {
+    const out = [];
+    let parent = null, t = Date.parse('2026-11-02T00:00:00Z');
+    const add = (o, p = parent) => { const uuid = o.uuid || 'v' + out.length; out.push(JSON.stringify({ parentUuid: p, sessionId: id, cwd: CWD, timestamp: new Date(t += 1000).toISOString(), isSidechain: false, userType: 'external', version: '2.0.0', ...o, uuid })); parent = uuid; return uuid; };
+    const turn = k => {
+      add({ type: 'user', message: { role: 'user', content: '问 ' + k } });
+      add({ type: 'assistant', message: { id: 'a' + k, role: 'assistant', content: [{ type: 'text', text: '答 ' + k }], usage: { input_tokens: 1, output_tokens: 1 } } });
+    };
+    for (let k = 0; k < 3; k++) turn(k);
+    const b1 = out.length;
+    add({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual', preTokens: 300000, postTokens: 9000 } }, null);
+    for (let k = 3; k < 6; k++) turn(k);
+    const replayEnd = out.length;
+    for (let k = 6; k < 9; k++) turn(k);
+    const last = parent;
+    out.push(...out.slice(b1, replayEnd));   // 压缩时重写的那段：从上一次分界到第 5 轮，uuid 不变
+    add({ type: 'system', subtype: 'compact_boundary', logicalParentUuid: last, compactMetadata: { trigger: 'manual', preTokens: 316000, postTokens: 9000 } }, null);
+    turn(9);
+    return out;
+  };
+  const all = make(ID3), f3 = path.join(DIR, ID3 + '.jsonl');
+  let from = 0, inc;
+  for (const c of [Math.floor(all.length / 2), all.length - 3, all.length]) {   // 一次切在重写之前、一次切在重写之后
+    fs.appendFileSync(f3, all.slice(from, c).join('\n') + '\n'); from = c;
+    inc = await h.loadHistoryCached(ID3, CWD);
+  }
+  fs.writeFileSync(path.join(DIR, ID4 + '.jsonl'), make(ID4).join('\n') + '\n');
+  const full = await h.loadHistoryCached(ID4, CWD);
+  const asked = full.items.filter(x => x.kind === 'user').map(x => x.text);
+  assert.deepEqual(asked, ['问 0', '问 1', '问 2', '问 3', '问 4', '问 5', '问 6', '问 7', '问 8', '问 9']);
+  assert.equal(full.items.filter(x => x.kind === 'sys').length, 2, '两次压缩各一行，重写的那段不多出一行');
+  assert.deepEqual(inc.items, full.items);
+  assert.equal(inc.total, full.total);
+});

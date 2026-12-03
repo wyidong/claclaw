@@ -275,27 +275,34 @@ const turnStart = e => (e.type === 'system' && e.subtype === 'compact_boundary')
 // 一段记录 → 聊天条目。SDK 顺着 parentUuid 还原对话链（只给它这一段，不让它再读文件）；
 // 压缩分界切段、各取一条链再接起来，压缩摘要（isCompactSummary）换成一行「已压缩」；
 // 干活中途的插话（attachment queued_command，SDK 不返回）按在文件里的位置插回；每条带时间
-async function itemsOf(sessionId, cwd, entries) {
+// seen：之前几段已经出过的 uuid（只读）。手动 /compact 时 Claude Code 会把上一次分界之后的记录原样（同 uuid）再写一遍到文件末尾，
+// 这些重复的消息和那个重写出来的分界都不再显示；返回值带上这一段新出现的 uuid（.uuids），增量解析并进缓存时用
+async function itemsOf(sessionId, cwd, entries, seenBefore = new Set()) {
   const opt = cwd ? { dir: cwd } : undefined;
-  const cuts = [], hide = new Set(), lineOf = new Map(), timeOf = new Map(), queued = [];
+  const cuts = [], hide = new Set(), lineOf = new Map(), timeOf = new Map(), queued = [], seen = new Set();
+  const had = u => seen.has(u) || seenBefore.has(u);
   entries.forEach(({ e, line }, k) => {
-    if (e.type === 'system' && e.subtype === 'compact_boundary') cuts.push({ at: k, meta: e.compactMetadata || {} });
+    if (e.type === 'system' && e.subtype === 'compact_boundary') cuts.push({ at: k, meta: e.compactMetadata || {}, uuid: e.uuid || '' });
     if (e.isCompactSummary && e.uuid) hide.add(e.uuid);
     const t = e.timestamp ? Date.parse(e.timestamp) : 0;
     if (e.uuid) { lineOf.set(e.uuid, line); if (t) timeOf.set(e.uuid, t); }
     if (e.source_uuid && t && !timeOf.has(e.source_uuid)) timeOf.set(e.source_uuid, t);   // 插话被吸收进这一轮时，SDK 用 source_uuid 合成的那条：时间取插话那一刻
     const pr = e.attachment?.prompt;
-    if (e.attachment?.type === 'queued_command' && pr) queued.push({ i: line, text: typeof pr === 'string' ? pr : userText(pr), at: t || undefined });
+    if (e.attachment?.type === 'queued_command' && pr && !(e.uuid && had(e.uuid))) {   // 重写出来的插话（uuid 出过）不再插一遍
+      if (e.uuid) seen.add(e.uuid);
+      queued.push({ i: line, text: typeof pr === 'string' ? pr : userText(pr), at: t || undefined });
+    }
   });
-  const msgs = [], seen = new Set(), segs = cuts.map(c => c.at).concat(entries.length);
+  const msgs = [], segs = cuts.map(c => c.at).concat(entries.length);
   for (let i = 0, from = 0; i < segs.length; from = segs[i], i++) {
     const part = entries.slice(from, segs[i]).map(x => x.e);
     if (part.length) {
       let list = [];
       try { list = await getSessionMessages(sessionId, { ...opt, sessionStore: { load: async () => part, append: async () => {} } }); } catch (e) { log('history chain', sessionId.slice(0, 8), e.message); }
-      for (const m of list) { if (m.uuid) { if (seen.has(m.uuid) || hide.has(m.uuid)) continue; seen.add(m.uuid); } msgs.push(m); }
+      for (const m of list) { if (m.uuid) { if (had(m.uuid) || hide.has(m.uuid)) continue; seen.add(m.uuid); } msgs.push(m); }
     }
-    if (i < cuts.length) msgs.push({ type: 'compact', uuid: '', meta: cuts[i].meta });
+    // 分界照样切段（重写的那段要和真的最新一段分开还原，不然 SDK 会顺着重写的那条链走、漏掉真的），但重写出来的分界不显示
+    if (i < cuts.length && !(cuts[i].uuid && had(cuts[i].uuid))) { if (cuts[i].uuid) seen.add(cuts[i].uuid); msgs.push({ type: 'compact', uuid: '', meta: cuts[i].meta }); }
   }
   const items = [], toolIdx = new Map();
   const pushQueued = q => {
@@ -352,6 +359,7 @@ async function itemsOf(sessionId, cwd, entries) {
     if (t) for (let k = n0; k < items.length; k++) if (items[k].kind !== 'tool') items[k].at = t;
   }
   while (qi < queued.length) pushQueued(queued[qi++]);
+  items.uuids = seen;
   return items;
 }
 
@@ -369,21 +377,22 @@ async function loadHistory(sessionId, cwd) {
   let c = histInc.get(sessionId);
   if (c && (c.ino !== st.ino || st.size < c.headEnd)) { histIncBytes -= c.bytes; histInc.delete(sessionId); c = null; }   // 文件换了 / 被截短：从头来
   if (c) { histInc.delete(sessionId); histInc.set(sessionId, c); }   // 挪到最后：最近用过的最后淘汰
-  else { c = { ino: st.ino, headEnd: 0, items: [], dropped: 0, bytes: 0, key: '', last: null }; histInc.set(sessionId, c); }
+  else { c = { ino: st.ino, headEnd: 0, items: [], dropped: 0, bytes: 0, key: '', last: null, seen: new Set() }; histInc.set(sessionId, c); }
   const entries = readEntries(file, c.headEnd, st.size);
   const T1 = Date.now();
   let k = 0; entries.forEach((x, i) => { if (turnStart(x.e)) k = i; });   // 最后一轮从哪条开始
   let added = 0;
   if (k > 0) {   // 新增部分里有已经过去的轮：并进缓存
-    const head = await itemsOf(sessionId, cwd, entries.slice(0, k));
+    const head = await itemsOf(sessionId, cwd, entries.slice(0, k), c.seen);
+    for (const u of head.uuids) c.seen.add(u);
     added = head.length;
     c.items = joinItems(c.items, head); c.headEnd = entries[k].off;
     if (c.items.length > HISTORY_KEEP) { const drop = c.items.length - HISTORY_KEEP; c.dropped += drop; c.items.splice(0, drop); }
-    histIncBytes -= c.bytes; c.bytes = historyBytes(c.items); histIncBytes += c.bytes;
+    histIncBytes -= c.bytes; c.bytes = historyBytes(c.items) + c.seen.size * 80; histIncBytes += c.bytes;   // 记过的 uuid 也算进占用
     histIncEvict(sessionId);
   }
   const T2 = Date.now();
-  const tail = await itemsOf(sessionId, cwd, entries.slice(k));
+  const tail = await itemsOf(sessionId, cwd, entries.slice(k), c.seen);
   const all = joinItems(c.items, tail);
   const out = all.slice(-HISTORY_KEEP).map(x => { if (!x.queued) return x; const y = { ...x }; delete y.queued; return y; });
   const T3 = Date.now();
