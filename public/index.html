@@ -2861,7 +2861,7 @@ function showPerm(){
   // 确认条上显示不全（kuAi 的改动太长）：「看全部」换成完整的对比，框也放高一点
   var pf=$('#permFull');pf.hidden=!p.full;
   pf.onclick=function(){ps.textContent=p.full;ps.classList.add('full');ps.scrollTop=0;pf.hidden=true};
-  $('#bAllow').textContent=p.name==='Bash'?'允许运行':/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(p.name)?'允许修改':'允许';
+  $('#bAllow').textContent=p.elicit?'确认':p.name==='Bash'?'允许运行':/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(p.name)?'允许修改':'允许';
   var al=$('#bAlways');
   if(p.canAlways){al.hidden=false;al.textContent=p.alwaysLabel||'本会话内同类操作都不再询问'}else{al.hidden=true}
   setDock('perm');
@@ -2917,7 +2917,7 @@ function askAnswers(p){
     var st=askSel[qi],parts=[];
     q.options.forEach(function(o,oi){if(st.picks.has(oi))parts.push(o.label)});
     if(st.otherOn&&st.other.trim())parts.push(st.other.trim());
-    if(!parts.length)ok=false;else out[q.question]=parts.join(', ');
+    if(!parts.length){if(!q.optional)ok=false}else out[q.question]=parts.join(', ');
   });
   return ok?out:null;
 }

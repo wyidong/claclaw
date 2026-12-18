@@ -20,6 +20,7 @@ import { startDevNotify, devNotify, devRead, devSync, devStatus, devConfigured, 
 import { makeRelayDev } from './src/peer/relaydev.mjs';
 import { makeRelayPair } from './src/peer/relaypair.mjs';
 import { makeUpdater } from './src/update.mjs';
+import { elicitForm, elicitQuestions, elicitContent } from './src/elicit.mjs';
 import { makeShop, serveShopImg } from './src/shop.mjs';
 import { libDir, libImport } from './src/peer/vendor.mjs';
 import { isKm, KmRunner, kmRunners, kmSessionList, kmNewSession, kmShutdown, kmAcpRunning, kmInfo, kmDelete, kmInstalled, kmModelsChanged, kmRename } from './src/claws/kimi.mjs';
@@ -184,6 +185,7 @@ const idleCloseMs = () => minutesSetting('idleCloseMin', 10, 1) * 60_000;
 const IDLE_CLOSE_NEW_MS = 30 * 60_000;
 // 原处（VS Code / 终端）闲置满这么久，网页端才能接管；反方向（原处收回）任何时候都行
 // 可在设置里改，默认 30 分钟（环境变量 CLACLAW_TAKEOVER_MIN 仍可给默认值）
+const ELICIT_WAIT_MS = 30 * 60 * 1000;   // MCP 要用户确认（elicitation）：最多等 30 分钟
 const takeoverMin = () => minutesSetting('takeoverMin', Number(process.env.CLACLAW_TAKEOVER_MIN ?? 30), 0);
 function minutesSetting(key, dflt, min) {
   const v = Number(settings()[key]);
@@ -1556,6 +1558,7 @@ class Runner {
         env,
         mcpServers: { claclaw: claclawMcp(this.id) },
         canUseTool: (name, input, o) => this.askPermission(name, input, o),
+        onElicitation: (r, o) => this.askElicit(r, o),
         // 协同消息触发的那一轮：不管什么权限模式（包括跳过确认），有风险的操作都要用户确认（钩子在跳过确认模式下也会跑）
         hooks: { PreToolUse: [{ hooks: [(inp, toolUseID, o) => this.peerGuard(inp, toolUseID, o)], timeout: 3600 }] },
         stderr: d => log('[stderr]', this.id.slice(0, 8), String(d).trim().slice(0, 300)),
@@ -1835,9 +1838,52 @@ class Runner {
     });
   }
 
+  // MCP 服务器要用户确认 / 填几项（elicitation）：做成确认条或选择题，答案原路交回服务器，不经过模型；
+  // 30 分钟没人答就取消（人可能隔一会儿才看手机）
+  askElicit(r, o) {
+    const requestId = crypto.randomUUID();
+    const url = r.mode === 'url';
+    const form = url ? { fields: [], confirmOnly: true } : elicitForm(r.requestedSchema);
+    const who = String(r.displayName || r.serverName || 'MCP');
+    const req = {
+      t: 'perm.request', requestId, toolUseID: null, name: 'Elicitation', elicit: true,
+      title: r.title || '「' + who + '」' + (url ? '请你打开链接完成操作' : '请你确认'),
+      displayName: who,
+      description: [r.message, r.description, url ? r.url : ''].filter(Boolean).join('\n').slice(0, 4000),
+      questions: form.confirmOnly ? undefined : elicitQuestions(form),
+      canAlways: false,
+    };
+    log('elicitation', this.id.slice(0, 8), who, r.mode || 'form', form.fields.length + ' fields');
+    return new Promise(resolve => {
+      let timer = null;
+      const done = res => { clearTimeout(timer); resolve(res); };
+      const cancel = () => { if (this.pending.delete(requestId)) { this.emit({ t: 'perm.cancel', requestId }); done({ action: 'cancel' }); } };
+      timer = setTimeout(cancel, ELICIT_WAIT_MS);
+      this.pending.set(requestId, { resolve: done, req, form, elicit: true });
+      o?.signal?.addEventListener('abort', cancel);
+      this.emit(req);
+      this.notify('等你确认：' + who, 'perm-' + this.id);
+    });
+  }
+
   replyPermission(requestId, decision, answers) {
     const p = this.pending.get(requestId);
     if (!p) return;
+    if (p.elicit) {
+      if (decision === 'deny') {
+        this.pending.delete(requestId);
+        p.resolve({ action: 'decline' });
+        return this.emit({ t: 'perm.done', requestId, toolUseID: null, decision: 'deny' });
+      }
+      const content = elicitContent(p.form, decision === 'answer' ? 'answer' : 'allow', answers);
+      if (!content) {   // 必填没填、数字格式不对：留着，重新问
+        this.emit({ t: 'sys', text: '填写的内容不合要求（必填项没填，或者数字格式不对），请重新填写' });
+        return this.emit(p.req);
+      }
+      this.pending.delete(requestId);
+      p.resolve({ action: 'accept', content });
+      return this.emit({ t: 'perm.done', requestId, toolUseID: null, decision: 'allow' });
+    }
     this.pending.delete(requestId);
     if (decision === 'answer' && p.req.questions) {
       // 只收题目里有的、字符串的答案；每道题都要有答案
