@@ -288,7 +288,20 @@ function lastActive(holder, jsonlPath) {
   return Math.max(mtime, holder.statusUpdatedAt || 0);
 }
 
-function takeoverInfo(sessionId, jsonlPath, live) {
+// 会话目录里放了 .claclaw-owner（{"name": "某某"}）：这段对话归那个程序，它再次使用时会收回
+// （结束 claclaw 起的进程，再 --resume 接回）。接管前提示用户；被收回不算故障，网页转为只读
+function ownerOf(cwd) {
+  if (!cwd) return '';
+  try { return String(JSON.parse(fs.readFileSync(path.join(cwd, '.claclaw-owner'), 'utf8')).name || '').slice(0, 40); } catch { return ''; }
+}
+// 只读打开、但没有别的进程占着（被收回后转只读，或者归别的程序的会话原处退出了）：随时可以接管
+function freeInfo(info) {
+  let idleMin = 0;
+  try { idleMin = Math.floor((Date.now() - fs.statSync(jsonlPathOf(info)).mtimeMs) / 60000); } catch {}
+  return { entrypoint: '', status: 'idle', idleMin, canTakeover: true, needMin: 0, owner: ownerOf(info.cwd), free: true };
+}
+
+function takeoverInfo(sessionId, jsonlPath, live, cwd) {
   const holders = foreignHolders(sessionId, live);
   if (!holders.length) return null;
   // 展示优先取「不空闲」的那个持有者（status / entrypoint / name 都跟着它）；都空闲时取第一个
@@ -297,7 +310,7 @@ function takeoverInfo(sessionId, jsonlPath, live) {
   const allIdle = holders.every(x => x.status === 'idle');
   return {
     pids: holders.map(x => x.pid), entrypoint: h.entrypoint, name: h.name, status: h.status,
-    idleMin, canTakeover: allIdle && idleMin >= takeoverMin(), needMin: takeoverMin(),
+    idleMin, canTakeover: allIdle && idleMin >= takeoverMin(), needMin: takeoverMin(), owner: ownerOf(cwd),
   };
 }
 
@@ -343,7 +356,7 @@ const busyFor = r => r.busy && r.busySince ? Date.now() - r.busySince : 0;
 // 每 3 秒看一眼：文件长了就把最新一页重发（网页按序号只补新的），原处关掉了就通知网页正常打开
 const RO_TICK = 3000;
 function roStop(ws) { if (ws.ro) { clearInterval(ws.ro.timer); ws.ro = null; } }
-const roInfo = el => ({ entrypoint: el.entrypoint, name: el.name, status: el.status, idleMin: el.idleMin, canTakeover: el.canTakeover, needMin: el.needMin });
+const roInfo = el => ({ entrypoint: el.entrypoint, name: el.name, status: el.status, idleMin: el.idleMin, canTakeover: el.canTakeover, needMin: el.needMin, owner: el.owner || '', free: !!el.free });
 async function roPage(info, el) {
   const hist = await loadHistoryCached(info.sessionId, info.cwd);
   const pg = historyPage(hist, hist.total, HISTORY_PAGE);
@@ -354,7 +367,8 @@ async function roPage(info, el) {
     history: pg.items, historyStart: pg.start, historyTotal: hist.total, historyMore: pg.more, pending: [], suggestion: null, commands: [],
   };
 }
-async function roOpen(ws, send, info, el) {
+// sticky：没人占着也留在只读（网页要的只读、归别的程序的会话），不自动转成正常打开
+async function roOpen(ws, send, info, el, sticky = false) {
   roStop(ws);
   const f = jsonlPathOf(info), sig = () => { try { const st = fs.statSync(f); return st.size + ':' + st.mtimeMs; } catch { return ''; } };
   const ro = ws.ro = { info, sig: sig(), state: JSON.stringify(roInfo(el)), busy: false, timer: null };
@@ -363,8 +377,9 @@ async function roOpen(ws, send, info, el) {
     if (ws.ro !== ro || ro.busy || ws.readyState !== 1) return;
     ro.busy = true;
     try {
-      const el2 = takeoverInfo(info.sessionId, f, liveRegistry());
+      let el2 = takeoverInfo(info.sessionId, f, liveRegistry(), info.cwd);
       if (ws.ro !== ro) return;
+      if (!el2 && (sticky || ownerOf(info.cwd))) el2 = freeInfo(info);
       if (!el2) { roStop(ws); send({ t: 'ro.free', id: info.sessionId }); return; }   // 原处关了：网页正常打开
       const s = sig(), st = JSON.stringify(roInfo(el2));
       if (s === ro.sig && st === ro.state) return;
@@ -1551,6 +1566,12 @@ class Runner {
     this.loadModels();
     this.pump().catch(e => {
       log('runner error', this.id.slice(0, 8), e?.message);
+      // 进程在 claclaw 外面被结束（比如归属的程序收回会话）：不算故障，网页转为只读
+      if (!this.closeReason && !this.closed && /terminated by signal|exited with code (143|137)\b/.test(String(e?.message || e))) {
+        this.closeReason = 'reclaimed';
+        this.emit({ t: 'session.reclaimed', external: true, owner: ownerOf(this.info?.cwd) });
+        return;
+      }
       if (this.closeReason !== 'interrupt') this.emit({ t: 'error', message: '会话进程出错：' + (e?.message || e) });   // 强制停止杀的，不报错
     }).finally(() => this.dispose(this.closeReason));
   }
@@ -2251,7 +2272,7 @@ async function sessionList(limit = 80) {   // 各 Claw 列表默认 80 个；「
   const tag = peerTags();
   return list.filter(resumable).map(s => {
     const ours = runners.has(s.sessionId);
-    const elsewhere = ours ? null : takeoverInfo(s.sessionId, jsonlPathOf(s), live);
+    const elsewhere = ours ? null : takeoverInfo(s.sessionId, jsonlPathOf(s), live, s.cwd);
     return {
       id: s.sessionId,
       title: s.customTitle || s.summary || s.firstPrompt || '(无标题)',
@@ -3641,7 +3662,13 @@ wss.on('connection', (ws, req) => {
         if (!info) return send({ t: 'error', message: '找不到这个会话' });
         if (!runners.has(m.id)) {
           if (info.cwd && !fs.existsSync(info.cwd)) return send({ t: 'error', message: '会话目录已不存在：' + info.cwd });
-          const el = takeoverInfo(m.id, jsonlPathOf(info), liveRegistry());
+          const el = takeoverInfo(m.id, jsonlPathOf(info), liveRegistry(), info.cwd);
+          if (!el && m.readonly && !m.takeover) {   // 网页要只读（会话刚被收回）：没人占着也只读，不起进程
+            runner?.unsubscribe(ws); runner = null;
+            await roOpen(ws, send, info, freeInfo(info), true);
+            log('open readonly (free)', m.id.slice(0, 8));
+            return;
+          }
           if (el && !m.takeover) {   // 正在终端 / VS Code 里用：只读打开（不起进程、不写会话文件），有新内容自动刷新
             runner?.unsubscribe(ws); runner = null;
             await roOpen(ws, send, info, el);

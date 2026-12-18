@@ -617,6 +617,7 @@ var retry=0;
 
 function where(ep){return ep==='cli'?'终端':ep==='claude-vscode'?'VS Code':/^sdk-/.test(ep||'')?'其它程序':(ep||'别处')}
 function idleText(b){
+  if(b.free)return '没有程序在用';
   if(b.status!=='idle')return '正在'+where(b.entrypoint)+'中'+(b.status==='waiting'?'等待确认':'工作');
   return where(b.entrypoint)+'中已闲置 '+fmtMin(b.idleMin);
 }
@@ -634,7 +635,9 @@ $('#roBar .ro-go').addEventListener('click',function(){
   if(confirmTakeover(r.name||session.title||shortId(session.id),r))wsSend({t:'session.open',id:session.id,mode:mode,takeover:true});
 });
 function confirmTakeover(title,b){
-  return confirm('接管「'+title+'」？\n\n'+idleText(b)+'。\n接管会结束'+where(b.entrypoint)+'里这个会话的进程；之后在'+where(b.entrypoint)+'里重新打开它，网页端会自动退出。');
+  var own=b.owner?'\n\n这段对话属于'+b.owner+'，'+b.owner+'再次使用时会收回。':'';
+  if(b.free)return confirm('接管「'+title+'」？'+own);
+  return confirm('接管「'+title+'」？\n\n'+idleText(b)+'。\n接管会结束'+where(b.entrypoint)+'里这个会话的进程；之后在'+where(b.entrypoint)+'里重新打开它，网页端会自动退出。'+own);
 }
 
 var LOADING='<div class="h-empty">加载中…</div>';   // 宿主页 / 子页还没拿到数据时
@@ -3055,9 +3058,11 @@ function onEvent(m){
       notice('这个会话'+idleText(m)+'（'+(m.name||'')+'）。原处闲置满 '+m.needMin+' 分钟后网页端才能接管；或者先在那边关掉它。');
     }
     break;
-  case 'session.reclaimed':
-    addSys('这个会话已在'+where(m.entrypoint)+'重新打开，网页端已退出（以原处的操作为准）。');
-    localStorage.removeItem(hk('session'));
+  case 'session.reclaimed':   // 原处收回了会话：转为只读接着看（等 session.closed 处理完再打开）
+    var rcId=session&&session.id;
+    addSys(m.external?(m.owner?m.owner+'收回了这段对话，网页端已转为只读。':'会话进程在网页外被结束，网页端已转为只读。'):'这个会话已在'+where(m.entrypoint)+'重新打开，网页端已转为只读（以原处的操作为准）。');
+    if(rcId)setTimeout(function(){if(!session||session.id===rcId)wsSend({t:'session.open',id:rcId,mode:mode,readonly:true})},1500);
+    else localStorage.removeItem(hk('session'));
     break;
   case 'session.closed':
     if(m.reason==='deleted')addSys('当前会话已被删除');
