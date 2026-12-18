@@ -2197,9 +2197,7 @@ function localSound(force = false, id = null, urgent = false) {
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(New-Object Media.SoundPlayer $env:CLACLAW_WAV).PlaySync()'],
     { env: { ...process.env, CLACLAW_WAV: file }, windowsHide: true, timeout: 15000 }, () => {});
 }
-// 网页里新建的会话是 SDK 起的（entrypoint=sdk-ts），listSessions({ includeProgrammatic: false })
-// 会把它们和探针、脚本跑出来的会话一起滤掉。记下网页自己建的会话 id，列表里单独补回来。
-// 同时记下新建时继承的权限模式：这种会话从没在 VS Code / 终端用过，originalMode() 找不到东西，
+// 网页里新建的会话（SDK 起的，entrypoint=sdk-ts）要记下新建时继承的权限模式。这种会话从没在 VS Code / 终端用过，originalMode() 找不到东西，
 // 不记的话关掉再打开就掉回 default
 // 文件格式 { id: { mode } }；旧版是 id 数组，读的时候兼容
 const WEB_SESSIONS = path.join(DATA, 'web-sessions.json');
@@ -2209,7 +2207,6 @@ function webSessions() {
     return Array.isArray(o) ? Object.fromEntries(o.map(id => [id, {}])) : (o && typeof o === 'object' ? o : {});
   } catch { return {}; }
 }
-const webSessionIds = () => new Set(Object.keys(webSessions()));
 function rememberWebSession(id, mode, force) {
   const all = webSessions();
   const { model, effort, lib } = all[id] || {};   // 选过的模型 / 推理强度 / 绑定的模型库 Key 跟着留下
@@ -2248,14 +2245,8 @@ function inheritedMode(info) {
 }
 
 async function sessionList(limit = 80) {   // 各 Claw 列表默认 80 个；「最近」要全部
-  const ours = webSessionIds();
-  const [normal, all, live] = [
-    await listSessions({ includeProgrammatic: false, limit }),
-    ours.size ? await listSessions({ includeProgrammatic: true, limit: 500 }) : [],
-    liveRegistry(),
-  ];
-  const seen = new Set(normal.map(s => s.sessionId));
-  const list = normal.concat(all.filter(s => ours.has(s.sessionId) && !seen.has(s.sessionId)));
+  // 程序起的会话（entrypoint=sdk-ts / sdk-cli / sdk-py：网页自己建的、`claude -p` 跑的、脚本跑的）也全列出来
+  const [list, live] = [await listSessions({ includeProgrammatic: true, limit }), liveRegistry()];
   const unread = unreadMap();
   const tag = peerTags();
   return list.filter(resumable).map(s => {
@@ -2514,7 +2505,7 @@ async function handleDelete(req, res) {
   const info = await claudeInfo(body.id);
   if (!info) return sendJson(res, 404, { error: '找不到这个会话' });
   const holders = foreignHolders(info.sessionId);
-  if (holders.length) return sendJson(res, 409, { error: '这个会话正在' + (holders[0].entrypoint === 'cli' ? '终端' : holders[0].entrypoint === 'claude-vscode' ? ' VS Code ' : '别处') + '打开，先关掉再删' });
+  if (holders.length) return sendJson(res, 409, { error: '这个会话正在' + (holders[0].entrypoint === 'cli' ? '终端' : holders[0].entrypoint === 'claude-vscode' ? ' VS Code ' : /^sdk-/.test(holders[0].entrypoint || '') ? '其它程序' : '别处') + '打开，先关掉再删' });
   const file = jsonlPathOf(info);
   if (!fs.existsSync(file)) return sendJson(res, 404, { error: '找不到会话文件' });
   // 正有网页在看的会话（包括发起删除的这个页面当前所在的会话）不给删

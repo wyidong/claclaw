@@ -951,6 +951,7 @@ var I18N={dict:{
 "这个会话正在 dsh / 终端里使用，先关掉再改名":"This session is in use in dsh / terminal. Close it before renaming",
 "这个会话正在 dsh 网页版 / 终端里打开着，先在那边关掉再压缩":"This session is open in dsh web / terminal. Close it there before compacting",
 "这个会话正在别处打开，先关掉再删":"This session is open elsewhere; close it first",
+"这个会话正在其它程序打开，先关掉再删":"This session is open in another program; close it first",
 "这个会话正在对方电脑的终端 / VS Code 里使用，暂时收不了消息":"This session is in use in a terminal / VS Code on the peer's computer and can't take messages now",
 "这个会话正在对方电脑的终端里使用，暂时收不了消息":"This session is in use in a terminal on the peer's computer and can't take messages now",
 "这个会话正在忙，稍后再发":"This session is busy, send again later",

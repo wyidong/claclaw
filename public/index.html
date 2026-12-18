@@ -615,7 +615,7 @@ var cards={};          // toolUseID -> card
 var permQueue=[];      // 等待确认的请求，按到达顺序
 var retry=0;
 
-function where(ep){return ep==='cli'?'终端':ep==='claude-vscode'?'VS Code':ep==='sdk-ts'?'其它程序':(ep||'别处')}
+function where(ep){return ep==='cli'?'终端':ep==='claude-vscode'?'VS Code':/^sdk-/.test(ep||'')?'其它程序':(ep||'别处')}
 function idleText(b){
   if(b.status!=='idle')return '正在'+where(b.entrypoint)+'中'+(b.status==='waiting'?'等待确认':'工作');
   return where(b.entrypoint)+'中已闲置 '+fmtMin(b.idleMin);
