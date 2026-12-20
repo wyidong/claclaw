@@ -47,7 +47,7 @@ import { AUTO_COMPACT, AUTO_COMPACT_CHOICES, autoCompactDue, autoCompactRun } fr
 import { isDs, DsRunner, dsRunners, dsSessionList, dsNewSession, dsShutdown, dsSessionDir, dsAcpRunning, dsExists, dsSupported, dsUnsupportedReason, dsRename, dsUsage, dsCtx, dsRecordsOf } from './src/claws/dsh.mjs';
 import * as skills from './src/skills.mjs';
 import { dissectClaude, dissectDs, dissectKimi, dissectKuai } from './src/claws/dissect.mjs';
-import { originalMode, IMAGE_TYPES, peerPreview, lastPromptOf, usageOf, lastMsgAt, branchOf, jsonlPathOf, toolTarget, toolDiff, resultText, userText, peerMessages, ctxFromFile, kTok, ctxTokens, loadHistoryCached, himg, historyPage, resumable, claudeHasMessages } from './src/claws/claudehist.mjs';
+import { originalMode, IMAGE_TYPES, peerPreview, lastPromptOf, usageOf, lastMsgAt, branchOf, jsonlPathOf, toolTarget, toolDiff, resultText, userText, peerMessages, ctxFromFile, kTok, ctxTokens, loadHistoryCached, himg, historyPage, resumable, claudeHasMessages, setFileLinkHook, linksFor } from './src/claws/claudehist.mjs';
 import { isOp, OpRunner, opRunners, opSessionList, opNewSession, opShutdown, opAcpRunning, opExists, opDelete, opTakeoverInfo, opEndHolders, opInstalled, opRename, opSupported, opUnsupportedReason, opTokSum, opModelsChanged } from './src/claws/opencode.mjs';
 import { makeClaudeUsage } from './src/claws/claudeusage.mjs';
 import { DATA, verify, verifyMasterPassword, verifyPassword, anyNoPassword, setLastSet, setupMaster, isSetUp, describeCredential, authSummary, issueToken, checkToken, revokeToken, TOKEN_TTL_MS, writeJsonAtomic } from './src/auth.mjs';
@@ -114,6 +114,21 @@ const PUSH_ALWAYS = false;
 const pushVia = () => PUSH_VIA.includes(settings().pushVia) ? settings().pushVia : 'auto';
 const vidName = n => String(n || '视频').replace(/[\r\n\]「」]/g, ' ').slice(0, 80);
 const UPLOADS = uploadsDir(DATA);
+// MCP 工具给用户的文件（resource_link，file:// 本机文件）：拷进 uploads，换成 [claclaw-file:…] 标记（和 send_file 一样显示成图片 / 下载卡片）。
+// 编号按路径 + 大小 + 修改时间定：同一个文件只拷一次，文件改了换新编号；文件已经不在了就不显示
+setFileLinkHook(l => {
+  if (!l || typeof l.uri !== 'string' || !/^file:\/\//i.test(l.uri)) return '';
+  const src = fileURLToPath(l.uri);
+  const st = fs.statSync(src);
+  if (!st.isFile() || st.size > 50 * 1024 * 1024) return '';
+  const base = path.basename(src);
+  const nm = String(l.name && /\.[a-z0-9]{1,8}$/i.test(l.name) ? l.name : base).replace(/[\r\n|\]]/g, ' ').slice(0, 120);
+  const ext = ((/\.([a-z0-9]{1,8})$/i.exec(nm) || /\.([a-z0-9]{1,8})$/i.exec(base) || [])[1] || 'bin').toLowerCase();
+  const id = 'f' + crypto.createHash('sha1').update(src + ':' + st.size + ':' + st.mtimeMs).digest('hex').slice(0, 16) + '.' + ext;
+  const dst = path.join(UPLOADS, id);
+  if (!fs.existsSync(dst)) { fs.mkdirSync(UPLOADS, { recursive: true, mode: 0o700 }); fs.copyFileSync(src, dst); }
+  return '[claclaw-file:' + id + '|' + nm + '|' + st.size + ']';
+});
 
 // 监听地址：默认 127.0.0.1 + 本机的 Tailscale IPv4；绝不绑 0.0.0.0。
 // CLACLAW_HOST 可以写逗号分隔的列表覆盖默认值
@@ -1641,7 +1656,7 @@ class Runner {
         const content = m.message?.content;
         if (Array.isArray(content)) {
           for (const b of content) {
-            if (b.type === 'tool_result') this.emit({ t: 'tool.result', id: b.tool_use_id, output: resultText(b.content), isError: !!b.is_error });
+            if (b.type === 'tool_result') this.emit({ t: 'tool.result', id: b.tool_use_id, output: resultText(b.content) + (b.is_error ? '' : linksFor(content, m.tool_use_result?.resourceLinks)), isError: !!b.is_error });
           }
         }
         const peers = peerMessages(userText(content));

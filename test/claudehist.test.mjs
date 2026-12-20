@@ -114,3 +114,23 @@ test('压缩时文件里重写了一遍旧记录（同 uuid）：不重复显示
   assert.deepEqual(inc.items, full.items);
   assert.equal(inc.total, full.total);
 });
+
+// MCP 工具给用户的文件（resource_link）：Claude Code 记在这条记录的 mcpMeta.resourceLinks；历史里交给钩子换成 [claclaw-file:…] 标记
+test('工具结果带 resourceLinks：历史里换成文件标记；出错的结果不换', async () => {
+  const ID5 = '55555555-5555-4555-8555-555555555555';
+  const out = []; let parent = null, t = Date.parse('2026-11-03T00:00:00Z');
+  const add = o => { const uuid = 'w' + out.length; out.push(JSON.stringify({ parentUuid: parent, sessionId: ID5, cwd: CWD, timestamp: new Date(t += 1000).toISOString(), uuid, isSidechain: false, userType: 'external', version: '2.0.0', ...o })); parent = uuid; };
+  add({ type: 'user', message: { role: 'user', content: '截个图' } });
+  add({ type: 'assistant', message: { id: 'x1', role: 'assistant', content: [{ type: 'tool_use', id: 'tA', name: 'mcp__b2b__image_send', input: {} }, { type: 'tool_use', id: 'tB', name: 'mcp__b2b__image_send', input: {} }], usage: { input_tokens: 1, output_tokens: 1 } } });
+  add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tA', content: [{ type: 'text', text: 'ok' }] }] }, mcpMeta: { resourceLinks: [{ uri: 'file:///x/a.png', name: 'a.png' }] } });
+  add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tB', is_error: true, content: [{ type: 'text', text: 'bad' }] }] }, mcpMeta: { resourceLinks: [{ uri: 'file:///x/b.png', name: 'b.png' }] } });
+  add({ type: 'assistant', message: { id: 'x2', role: 'assistant', content: [{ type: 'text', text: '好了' }], usage: { input_tokens: 1, output_tokens: 1 } } });
+  fs.writeFileSync(path.join(DIR, ID5 + '.jsonl'), out.join('\n') + '\n');
+  h.setFileLinkHook(l => '[claclaw-file:f0000000000000000.png|' + l.name + '|1]');
+  try {
+    const r = await h.loadHistoryCached(ID5, CWD);
+    const tools = r.items.filter(x => x.kind === 'tool');
+    assert.match(tools[0].output, /\[claclaw-file:f0000000000000000\.png\|a\.png\|1\]$/);
+    assert.equal(tools[1].output, 'bad');
+  } finally { h.setFileLinkHook(null); }
+});

@@ -184,6 +184,22 @@ export function toolDiff(name, input) {
   return null;
 }
 
+// MCP 工具结果里给用户的文件（resource_link，Claude Code 记在 mcpMeta.resourceLinks / 流里的 tool_use_result.resourceLinks）：
+// 由服务器换成 send_file 一样的 [claclaw-file:…] 标记（拷进 uploads），网页显示成图片 / 下载卡片。
+// 只认结构化的 resourceLinks（真正的 MCP resource_link 块），不认工具输出里的文字，免得随便一条命令的输出就能让 claclaw 拷文件
+let fileLinkHook = null;
+export function setFileLinkHook(f) { fileLinkHook = f; }
+export function fileMarks(links) {
+  if (!fileLinkHook || !Array.isArray(links) || !links.length) return '';
+  let s = '';
+  for (const l of links.slice(0, 50)) { try { s += fileLinkHook(l) || ''; } catch {} }
+  return s ? '\n' + s : '';
+}
+// 一条消息里只有一个工具结果时，这条消息的 resourceLinks 才能确定是它的
+export function linksFor(content, links) {
+  return Array.isArray(content) && content.filter(b => b.type === 'tool_result').length === 1 ? fileMarks(links) : '';
+}
+
 export function resultText(content) {
   let s = '';
   if (typeof content === 'string') s = content;
@@ -293,6 +309,9 @@ async function itemsOf(sessionId, cwd, entries, seenBefore = new Set()) {
       queued.push({ i: line, text: typeof pr === 'string' ? pr : userText(pr), at: t || undefined });
     }
   });
+  // 还原出来的消息不带 mcpMeta：按 uuid 从原始记录里取工具给用户的文件
+  const rlinks = new Map();
+  for (const { e } of entries) if (e.uuid && e.mcpMeta?.resourceLinks?.length) rlinks.set(e.uuid, e.mcpMeta.resourceLinks);
   const msgs = [], segs = cuts.map(c => c.at).concat(entries.length);
   for (let i = 0, from = 0; i < segs.length; from = segs[i], i++) {
     const part = entries.slice(from, segs[i]).map(x => x.e);
@@ -328,7 +347,7 @@ async function itemsOf(sessionId, cwd, entries, seenBefore = new Set()) {
           if (b.type === 'tool_result' && toolIdx.has(b.tool_use_id)) {
             const it = items[toolIdx.get(b.tool_use_id)];
             it.status = b.is_error ? 'no' : 'ok';
-            it.output = resultText(b.content);
+            it.output = resultText(b.content) + (b.is_error ? '' : linksFor(content, rlinks.get(m.uuid)));
           }
         }
       }
