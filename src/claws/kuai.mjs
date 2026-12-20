@@ -186,13 +186,18 @@ export function kuModelNotes(store = storeNow()) {
   return out;
 }
 
+// 选择题：一道题、2–4 个选项，字都截短
+const qs = v => { if (!Array.isArray(v) || v.length !== 1) return null; const q = v[0], o = Array.isArray(q?.options) ? q.options.map(x => String(x?.label ?? '').trim().slice(0, 100)).filter(Boolean).slice(0, 4) : [];
+  const t = String(q?.question ?? '').trim().slice(0, 300); return t && o.length >= 2 ? [{ question: t, header: String(q?.header ?? '').trim().slice(0, 30), multiSelect: !!q.multiSelect, options: o.map(label => ({ label, description: '' })) }] : null; };
 export const COMMANDS = [
   { name: 'model', description: '切换模型（不带参数：列出可选模型）', hint: '<模型>', builtin: true },
   { name: 'mode', description: '权限：每次问 / 改文件不问 / 只读（动手档才有；不带参数：列出可选项）', hint: '<权限>', builtin: true },
   { name: 'status', description: '能力档、上下文、用量、项目说明……现在的状态', builtin: true },
-  { name: 'undo', description: '撤销 kuAi 最近一轮对文件的改动（写了文件名就只撤销那一个）', hint: '[文件]', builtin: true },
+  { name: 'undo', description: '撤销 kuAi 最近一轮对文件的改动（写了文件名就只撤销那一个；写数字 n 就撤销最近 n 轮）', hint: '[文件|n]', builtin: true },
   { name: 'export', description: '把整个会话导出成 Markdown 文件', builtin: true },
   { name: 'compact', description: '把前面的对话压成摘要（最近一轮不动），之后发给模型的少了', builtin: true },
+  { name: 'plan', description: '先只看不改、列出计划，你点头了再动手（动手档才有）', hint: '<要做的事>', builtin: true },
+  { name: 'allow', description: '点过「不再问」的命令：列出来、删掉（/allow 2、/allow clear）', hint: '[序号|clear]', builtin: true },
 ];
 
 // ---------- 打开的 kuAi 会话 ----------
@@ -208,7 +213,8 @@ export class KuRunner extends AcpRunner {
   permInfo(tc, known) {
     const i = super.permInfo(tc, known), m = tc?._meta || {}, str = v => typeof v === 'string' && v.trim() ? v.trim() : '';
     return { ...i, ...(str(m.title) ? { title: str(m.title).slice(0, 80) } : {}), ...(str(m.target) ? { target: clipTarget(str(m.target)) } : {}), ...(str(m.always) ? { alwaysLabel: str(m.always).slice(0, 40), alwaysNote: str(m.alwaysNote).slice(0, 80) || '这个会话里这条命令不再询问' } : {}),
-      ...(str(m.full) ? { full: clipTarget(str(m.full), 200000) } : {}) };   // full：确认条上点「看全部」时显示的完整对比
+      ...(str(m.full) ? { full: clipTarget(str(m.full), 200000) } : {}),   // full：确认条上点「看全部」时显示的完整对比
+      ...(qs(m.questions) ? { questions: qs(m.questions) } : {}) };   // 选择题（kuAi 的 ask）：网页按 Claude 的 AskUserQuestion 那样显示   // full：确认条上点「看全部」时显示的完整对比
   }
   static cfgIds = { model: 'model', mode: 'mode' };
   // 协同那一轮：「改文件不问」也算会问的模式（命令照样问），不让 acp.mjs 换模式、替用户点允许；agent 自己按 peer 每次都问

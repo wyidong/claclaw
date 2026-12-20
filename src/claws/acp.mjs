@@ -634,7 +634,7 @@ export class AcpRunner {
       title: info.title || null, displayName: info.name, description: '', target: info.target,   // title：agent 自己给的问法（kuAi：「允许安装 DeepSeek Harness？」）；没给网页按「允许运行这条命令？」显示
       reason: info.reason || '', canAlways: opts.some(o => o.kind === 'allow_always'), defaultToNo: false,
       ...(info.alwaysLabel ? { alwaysLabel: info.alwaysLabel, alwaysNote: info.alwaysNote || '' } : {}),
-      ...(info.full ? { full: info.full } : {}),   // 确认条上显示不全时，「看全部」展开的完整内容（kuAi 的改动对比）   // 「不再问」那个选项上的字、点了以后提示的那一句（agent 自己给的；没给网页按「本会话内同类操作都不再询问」）
+      ...(info.full ? { full: info.full } : {}), ...(info.questions ? { questions: info.questions } : {}),   // 确认条上显示不全时，「看全部」展开的完整内容（kuAi 的改动对比）   // 「不再问」那个选项上的字、点了以后提示的那一句（agent 自己给的；没给网页按「本会话内同类操作都不再询问」）
     };
     const show = (peerKey) => {
       this.pending.set(requestId, { rpcId, opts, req, peerKey });
@@ -668,10 +668,22 @@ export class AcpRunner {
     if (tc.kind === 'fetch') return { name: 'WebFetch', input: raw };
     return { name: info.name, input: raw };
   }
-  replyPermission(requestId, decision) {
+  replyPermission(requestId, decision, answers) {
     const p = this.pending.get(requestId);
     if (!p) return;
     this.pending.delete(requestId);
+    // 选择题的答案：只收题目里有的、字符串的；答全了算「回答」（allow + _meta.answers），不然算不答
+    if (decision === 'answer' && p.req.questions) {
+      const clean = {};
+      for (const q of p.req.questions) { const a = answers && typeof answers[q.question] === 'string' ? answers[q.question].trim().slice(0, 2000) : ''; if (a) clean[q.question] = a; }
+      const opt = p.opts.find(o => o.kind === 'allow_once');
+      if (opt && Object.keys(clean).length === p.req.questions.length) {
+        this.agent.answer(p.rpcId, { outcome: { outcome: 'selected', optionId: opt.optionId }, _meta: { answers: clean } });
+        this.emit({ t: 'perm.done', requestId, toolUseID: p.req.toolUseID, decision: 'answer', answers: clean });
+        return;
+      }
+      decision = 'deny';
+    }
     // 协同确认里的「本轮同类都允许」：只记在这一轮，对 agent 只答允许这一次（不能变成它那边永久允许）
     if (decision === 'allow_session' && p.peerKey) this.turnPeer?.allowed.add(p.peerKey);
     const kind = decision === 'allow' || (decision === 'allow_session' && p.peerKey) ? 'allow_once' : decision === 'allow_session' ? 'allow_always' : 'reject_once';
