@@ -305,11 +305,15 @@ function lastActive(holder, jsonlPath) {
   return Math.max(mtime, holder.statusUpdatedAt || 0);
 }
 
-// 会话目录里放了 .claclaw-owner（{"name": "某某"}）：这段对话归那个程序，它再次使用时会收回
+// 会话目录里放了 .session-owner（旧名 .claclaw-owner，两个都认；{"name": "某某"}）：这段对话归那个程序，它再次使用时会收回
 // （结束 claclaw 起的进程，再 --resume 接回）。接管前提示用户；被收回不算故障，网页转为只读
+const OWNER_FILES = ['.session-owner', '.claclaw-owner'];
 function ownerOf(cwd) {
   if (!cwd) return '';
-  try { return String(JSON.parse(fs.readFileSync(path.join(cwd, '.claclaw-owner'), 'utf8')).name || '').slice(0, 40); } catch { return ''; }
+  for (const f of OWNER_FILES) {
+    try { const n = String(JSON.parse(fs.readFileSync(path.join(cwd, f), 'utf8')).name || '').slice(0, 40); if (n) return n; } catch {}
+  }
+  return '';
 }
 // 只读打开、但没有别的进程占着（被收回后转只读，或者归别的程序的会话原处退出了）：随时可以接管
 function freeInfo(info) {
