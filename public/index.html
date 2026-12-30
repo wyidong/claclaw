@@ -1723,15 +1723,29 @@ function openDissect(){
   dissEl.querySelector('.ds-n').textContent=((session.title||'').trim()||session.dir||'会话');
   b.innerHTML='<div class="ds-empty">解剖中…</div>';
   var id=dissFor=session.id;dissData=null;
-  fetch('/api/dissect?id='+encodeURIComponent(id)).then(function(r){
-    needLogin(r);
-    if(r.status===404&&!(r.headers.get('content-type')||'').match(/json/))throw new Error('服务端还没更新，重启 claclaw 后可用');
-    return r.json().then(function(j){if(!r.ok)throw new Error((j&&j.error)||('HTTP '+r.status));return j});
-  }).then(function(j){
+  dsGet(id,'&brief=1').then(function(j){
     if(dissFor!==id||!dissEl.classList.contains('on'))return;
     dissData=j;dsMarkHeavy(j);dissPage=0;   // 第一页 = 最新的几轮
     showSession(false);
   }).catch(function(e){if(dissFor!==id)return;b.innerHTML='<div class="ds-empty"></div>';b.firstChild.textContent=e.message});
+}
+function dsGet(id,more){
+  return fetch('/api/dissect?id='+encodeURIComponent(id)+more).then(function(r){
+    needLogin(r);
+    if(r.status===404&&!(r.headers.get('content-type')||'').match(/json/))throw new Error('服务端还没更新，重启 claclaw 后可用');
+    return r.json().then(function(j){if(!r.ok)throw new Error((j&&j.error)||('HTTP '+r.status));return j});
+  });
+}
+// 列表里每轮只有数字和预览：点开那一轮再取它的全部内容，取过的留着
+function dsLoadTurn(i){
+  var j=dissData,b=dissEl.querySelector('.ds-b'),id=dissFor;
+  var here=function(){return dissData===j&&dissTurn===i&&dissEl.classList.contains('t')&&dissEl.classList.contains('on')};
+  b.innerHTML='<div class="ds-empty">加载中…</div>';b.scrollTop=0;
+  dsGet(id,'&turn='+i).then(function(r){
+    var t=r.turn;if(!t||!t.steps)throw new Error('找不到这一轮');
+    t.heavy=j.turns[i-1].heavy;j.turns[i-1]=t;
+    if(here())showTurn(i);
+  }).catch(function(e){if(!here())return;b.innerHTML='<div class="ds-empty"></div>';b.firstChild.textContent=e.message});
 }
 function closeDissect(){dissEl.classList.remove('on');dissEl.classList.remove('t');dissEl.querySelector('.ds-b').innerHTML='';dissFor='';dissData=null}
 function dsBack(){if(dissEl.classList.contains('t'))showSession(true);else closeDissect()}
@@ -1829,6 +1843,7 @@ function showTurn(i){
   dissTurn=i;dissEl.classList.add('t');
   dissEl.querySelector('.ds-n').textContent='第 '+i+' 轮 / '+j.turns.length;
   dissEl.querySelector('.ds-prev').disabled=i<=1;dissEl.querySelector('.ds-next').disabled=i>=j.turns.length;
+  if(!t.steps){dsLoadTurn(i);return}
   var marks=dsMarks(t);
   var h='<div class="ds-hero"><div class="ds-k">第 '+i+' 轮 · 本轮消耗 Tokens · '+dsWhen(t.at,true)+'</div><div class="ds-big">'+(t.noStats?'--<small>kuAi 记明细之前的对话，无用量和耗时</small>':dsNum(t.total)+'<small>≈'+dsTk(t.total)+' · 共 '+t.nSteps+' 步 · 干活 '+dsDur(t.durMs)+'</small>')+'</div>'+dsLegend(t,s)
     +'<div class="ds-meta">上下文 末步 <b>'+(t.noStats||t.crLast==null&&!t.ctx?'--':dsTk(t.steps.length?t.steps[t.steps.length-1].ctx:0))+'</b> · 最大 <b>'+(t.noStats?'--':dsTk(t.ctx))+'</b>'+(t.steps.length?' · 模型 '+esc(dsModel(t.steps[t.steps.length-1].model)):'')+'</div>'

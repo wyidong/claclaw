@@ -894,6 +894,7 @@ var I18N={dict:{
 "视频找不到了（超过保留时间会清掉），请重新发":"Video not found (cleared after the retention period), please resend",
 "解剖":"Dissect",
 "解剖中…":"Dissecting…",
+"找不到这一轮":"Turn not found",
 "计划":"Plan",
 "订阅信息不完整":"Incomplete subscription info",
 "设为主":"Make primary",

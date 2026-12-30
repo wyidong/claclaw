@@ -4,7 +4,6 @@
 // 数字纪律：只用记录里实报的数；拿不到的不补 0、不估、不摊（缓存读 / 缓存写全程没上报过就标 known=false，页面显示 --）。
 // 四桶：inp 未命中输入 · cr 缓存读 · cw 缓存写 · out 输出（含思考 think）。合计 = 四桶相加；上下文大小 = inp + cr + cw。
 import fs from 'node:fs';
-import readline from 'node:readline';
 import { relPath } from '../util.mjs';
 
 // 用户说的话、每一步的输出、最后的回复都原样给全文（不截、不并空白）；只有工具的一句话摘要截短
@@ -131,15 +130,70 @@ function claudeExtra(st) {
   o.total = o.inp + o.cr + o.cw + o.out;
   return { bill: o, linesAdded: la, linesRemoved: lr };
 }
-export async function dissectClaude(file, cwd) {
-  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
-  const st = claudeState();
-  for await (const line of rl) {
-    if (line[0] !== '{') continue;
-    let e; try { e = JSON.parse(line); } catch { continue; }
-    claudeLine(st, e);
+// 从 c.pos 起读到文件末尾，整行整行喂给 claudeLine；c.pos 停在最后一个读完的行后面。
+// 最后一行没有换行：能解析就算（并往前推进），不能解析 = 还没写完，留给下次
+async function claudeFeed(c, file, size) {
+  const feed = (buf) => {
+    if (buf[0] !== 0x7b) return true;   // 不是 { 开头的不是记录
+    let e; try { e = JSON.parse(buf.toString('utf8')); } catch { return false; }
+    claudeLine(c.st, e); return true;
+  };
+  let parts = [], held = 0;   // 还没凑成一行的字节
+  if (size > c.pos) for await (const chunk of fs.createReadStream(file, { start: c.pos, end: size - 1, highWaterMark: 256 * 1024 })) {
+    let from = 0, nl;
+    while ((nl = chunk.indexOf(10, from)) >= 0) {
+      const piece = chunk.subarray(from, nl);
+      feed(parts.length ? Buffer.concat([...parts, piece]) : piece);
+      c.pos += held + piece.length + 1; parts = []; held = 0; from = nl + 1;
+    }
+    if (from < chunk.length) { parts.push(chunk.subarray(from)); held += chunk.length - from; }
   }
-  return finish(st.turns, claudeExtra(st), cwd);
+  if (held) { const last = Buffer.concat(parts); if (last[0] === 0x7b && feed(last)) c.pos += held; }
+}
+export async function dissectClaude(file, cwd) {
+  const c = { st: claudeState(), pos: 0 };
+  await claudeFeed(c, file, fs.statSync(file).size);
+  return finish(c.st.turns, claudeExtra(c.st), cwd);
+}
+
+// 带缓存的：记住解析到哪儿了，再打开只读新增的部分；同一个会话正在解剖时再来，等同一份结果。
+// 文件换了、变短了、读过的地方对不上（被改写过）就从头来。只放内存：最多留 KEEP 个，闲置 IDLE_MS 就放掉
+const KEEP = 4, IDLE_MS = 30 * 60e3, MARK = 256;
+const cache = new Map();   // 文件 → { st, pos, ino, mark, timer, busy }
+const markAt = (file, pos) => {   // 读到的位置前面那一小段，用来认出文件有没有被改写
+  const n = Math.min(MARK, pos), b = Buffer.alloc(n), fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, b, 0, n, pos - n); } finally { fs.closeSync(fd); }
+  return b.toString('latin1');
+};
+export function dissectClaudeCached(file, cwd) {
+  let c = cache.get(file);
+  if (c && c.busy) return c.busy;
+  const stat = fs.statSync(file);
+  if (!c || c.ino !== stat.ino || stat.size < c.pos || markAt(file, c.pos) !== c.mark) { if (c) clearTimeout(c.timer); c = { st: claudeState(), pos: 0, ino: stat.ino, mark: '' }; }
+  cache.delete(file); cache.set(file, c);   // 最近用的排最后
+  for (const [k, v] of cache) { if (cache.size <= KEEP) break; if (!v.busy && v !== c) { clearTimeout(v.timer); cache.delete(k); } }
+  clearTimeout(c.timer);
+  const from = c.pos;
+  c.busy = (async () => {
+    try {
+      await claudeFeed(c, file, stat.size);
+      c.mark = markAt(file, c.pos);
+      c.timer = setTimeout(() => { if (cache.get(file) === c) cache.delete(file); }, IDLE_MS); c.timer.unref?.();
+      return { ...finish(c.st.turns, claudeExtra(c.st), cwd), read: stat.size - from };
+    } catch (e) { if (cache.get(file) === c) cache.delete(file); throw e; } finally { c.busy = null; }
+  })();
+  return c.busy;
+}
+
+// 发给网页的列表：每轮只留数字和一小段预览，逐步记录、全文、回复等点开那一轮再要（?turn=N）。
+// 协同 / 本机会话发来的话，开头那段【claclaw …】说明要整段留着，网页靠它显示「来自谁」
+const PREVIEW = 160;
+export function briefTurn(t) {
+  const { steps, reply, files, text, kuai, ...o } = t;
+  const head = (/^【claclaw [^】]*】\n?/.exec(text) || [''])[0];
+  o.text = head + snip(text.slice(head.length, head.length + 4000), PREVIEW);
+  if (kuai) o.kuai = { error: !!kuai.error, parts: kuai.parts, stop: kuai.stop };
+  return o;
 }
 
 // 同步版（测试用）：传已解析的记录数组
@@ -167,8 +221,9 @@ function claudeLine(st, e) {
       if (ts) st.lastTs = Math.max(st.lastTs, ts);
       for (const x of c) {
         if (!x || x.type !== 'tool_result') continue;
-        const u = st.pending.get(x.tool_use_id); if (!u) continue;
-        u.size = sizeOf(x.content); u.err = !!x.is_error; if (ts && u.at) u.ms = Math.max(0, ts - u.at); delete u.at;
+        const p = st.pending.get(x.tool_use_id); if (!p) continue;
+        const u = p.tool;
+        u.size = sizeOf(x.content); u.err = !!x.is_error; if (ts && p.at) u.ms = Math.max(0, ts - p.at);
         st.pending.delete(x.tool_use_id);
       }
       const pd = e.permissionDecision; if (pd && st.cur && /^user/.test(String(pd.source || ''))) st.cur.asks++;
@@ -208,7 +263,7 @@ function claudeLine(st, e) {
     for (const b of Array.isArray(m.content) ? m.content : []) {
       if (!b) continue;
       if (b.type === 'text') addText(s, b.text || '');
-      else if (b.type === 'tool_use') { const tool = newTool(b.name, b.input, ts || st.lastTs); s.tools.push(tool); if (b.id) st.pending.set(b.id, tool); }
+      else if (b.type === 'tool_use') { const tool = newTool(b.name, b.input, ts || st.lastTs); s.tools.push(tool); if (b.id) st.pending.set(b.id, { tool, at: tool.at }); }   // 调用时刻另存一份：finish 会删掉 tool.at，接着读新增部分时还要用
     }
     st.cur.endAt = Math.max(st.cur.endAt, st.lastTs);
     return;

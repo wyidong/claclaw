@@ -46,7 +46,7 @@ import { AcpRunner, cfgKindName } from './src/claws/acp.mjs';
 import { AUTO_COMPACT, AUTO_COMPACT_CHOICES, autoCompactDue, autoCompactRun } from './src/claws/autocompact.mjs';
 import { isDs, DsRunner, dsRunners, dsSessionList, dsNewSession, dsShutdown, dsSessionDir, dsAcpRunning, dsExists, dsSupported, dsUnsupportedReason, dsRename, dsUsage, dsCtx, dsRecordsOf } from './src/claws/dsh.mjs';
 import * as skills from './src/skills.mjs';
-import { dissectClaude, dissectDs, dissectKimi, dissectKuai } from './src/claws/dissect.mjs';
+import { dissectClaudeCached, briefTurn, dissectDs, dissectKimi, dissectKuai } from './src/claws/dissect.mjs';
 import { originalMode, IMAGE_TYPES, peerPreview, lastPromptOf, usageOf, lastMsgAt, branchOf, jsonlPathOf, toolTarget, toolDiff, resultText, userText, peerMessages, ctxFromFile, kTok, ctxTokens, loadHistoryCached, himg, historyPage, resumable, claudeHasMessages, setFileLinkHook, linksFor } from './src/claws/claudehist.mjs';
 import { isOp, OpRunner, opRunners, opSessionList, opNewSession, opShutdown, opAcpRunning, opExists, opDelete, opTakeoverInfo, opEndHolders, opInstalled, opRename, opSupported, opUnsupportedReason, opTokSum, opModelsChanged } from './src/claws/opencode.mjs';
 import { makeClaudeUsage } from './src/claws/claudeusage.mjs';
@@ -2434,6 +2434,17 @@ function sendJson(res, code, obj, headers = {}) {
   res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
   res.end(JSON.stringify(obj));
 }
+// 大的 JSON：对方收得了就压缩后发（在后台线程压，不挡别的请求）
+function sendJsonZ(req, res, obj) {
+  const body = JSON.stringify(obj);
+  if (body.length < 2048 || !/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) return sendJson(res, 200, obj);
+  zlib.gzip(body, (e, z) => {
+    if (res.destroyed) return;
+    if (e) return sendJson(res, 200, obj);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-encoding': 'gzip', vary: 'accept-encoding', 'content-length': z.length });
+    res.end(z);
+  });
+}
 // 200 + 文件内容
 const sendFile = (res, f, headers) => { res.writeHead(200, headers); return fs.createReadStream(f).pipe(res); };
 // 只收 JSON 的接口：请求不是 JSON 就回 415，返回 true（调用处直接 return）
@@ -3060,7 +3071,13 @@ const handler = async (req, res) => {
     if (url.pathname === '/api/sessions/rename' && req.method === 'POST') return handleRename(req, res);
     // 会话解剖：按「轮」拆开（每句提示词引出了几步、哪些工具、多少 token / 时间），给会话详情页用。只读会话记录
     if (url.pathname === '/api/dissect' && req.method === 'GET') {
-      const id = String(url.searchParams.get('id') || '');
+      const id = String(url.searchParams.get('id') || ''), q = url.searchParams;
+      // brief=1：列表只给每轮的数字和预览；turn=N：第 N 轮的全部内容；都不带：全给（老页面）
+      const reply = (o) => {
+        const n = Number(q.get('turn')) || 0;
+        if (n) { const t = o.turns[n - 1]; return t ? sendJsonZ(req, res, { id, turn: t }) : sendJson(res, 404, { error: '找不到这一轮' }); }
+        return sendJsonZ(req, res, q.get('brief') ? { ...o, turns: o.turns.map(briefTurn) } : o);
+      };
       try {
         if (isDs(id)) {
           const recs = dsRecordsOf(id);
@@ -3068,7 +3085,7 @@ const handler = async (req, res) => {
           const r = dissectDs(recs), u = dsUsage(id), k = u && u.tokens;
           // dsh 的累计用量（含子代理）当作账单，给「对账」用
           if (k) r.summary.bill = { inp: k.uncachedInputTokens || 0, cr: k.cacheReadTokens || 0, cw: k.cacheWriteTokens || 0, out: k.outputTokens || 0, total: (k.uncachedInputTokens || 0) + (k.cacheReadTokens || 0) + (k.cacheWriteTokens || 0) + (k.outputTokens || 0), source: 'dsh 累计用量（含子代理 ' + (u.subagents || 0) + ' 个）' };
-          return sendJson(res, 200, { claw: 'deepseek', id, ...r });
+          return reply({ claw: 'deepseek', id, ...r });
         }
         if (isKm(id)) {
           const info = await kmInfo(id).catch(() => null);
@@ -3077,13 +3094,13 @@ const handler = async (req, res) => {
           const recs = [];
           for (const ln of fs.readFileSync(f, 'utf8').split('\n')) { if (ln) try { recs.push(JSON.parse(ln)); } catch {} }
           const r = dissectKimi(recs, info.cwd || '');
-          return sendJson(res, 200, { claw: 'kimi', id, title: info.title || '', cwdShort: relPath(info.cwd || '', null), ...r });
+          return reply({ claw: 'kimi', id, title: info.title || '', cwdShort: relPath(info.cwd || '', null), ...r });
         }
         if (isKu(id)) {
           const info = kuInfo(id);
           if (!info?.file) return sendJson(res, 404, { error: '找不到这个会话' });
           const r = dissectKuai(JSON.parse(fs.readFileSync(info.file, 'utf8')));
-          return sendJson(res, 200, { claw: 'kuai', id, title: info.title || '', cwdShort: relPath(info.cwd || '', null), ...r });
+          return reply({ claw: 'kuai', id, title: info.title || '', cwdShort: relPath(info.cwd || '', null), ...r });
         }
         if (/^(op|oc):/.test(id)) return sendJson(res, 501, { error: '这个 Claw 还不支持解剖' });
         if (!/^[0-9a-f-]{36}$/i.test(id)) return sendJson(res, 400, { error: '会话 ID 不对' });
@@ -3092,9 +3109,9 @@ const handler = async (req, res) => {
         const f = jsonlPathOf(info);
         if (!fs.existsSync(f)) return sendJson(res, 404, { error: '这个会话还没有记录' });
         const t0 = Date.now();
-        const r = await dissectClaude(f, info.cwd || '');
-        log('dissect', id.slice(0, 8), r.summary.turns + ' turns', (Date.now() - t0) + 'ms');
-        return sendJson(res, 200, { claw: 'claude', id, title: info.customTitle || info.summary || '', cwdShort: relPath(info.cwd || '', null), branch: branchOf(info), ...r });
+        const { read, ...r } = await dissectClaudeCached(f, info.cwd || '');
+        if (!q.get('turn')) log('dissect', id.slice(0, 8), r.summary.turns + ' turns', (Date.now() - t0) + 'ms', 'read ' + (read / 1e6).toFixed(1) + 'MB');
+        return reply({ claw: 'claude', id, title: info.customTitle || info.summary || '', cwdShort: relPath(info.cwd || '', null), branch: branchOf(info), ...r });
       } catch (e) { log('dissect error', id.slice(0, 8), e && e.message); return sendJson(res, 500, { error: '解剖失败：' + String((e && e.message) || e) }); }
     }
     if (url.pathname === '/api/recent' && req.method === 'GET') {

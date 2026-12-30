@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { dissectClaudeLines, dissectClaude, dissectDs, dissectKimi, dissectKuai, toolBrief, toolKind, userTextOf } from '../src/claws/dissect.mjs';
+import { dissectClaudeLines, dissectClaude, dissectClaudeCached, briefTurn, dissectDs, dissectKimi, dissectKuai, toolBrief, toolKind, userTextOf } from '../src/claws/dissect.mjs';
 
 const T0 = Date.parse('2026-10-26T12:00:00Z');
 const iso = (ms) => new Date(T0 + ms).toISOString();
@@ -243,4 +243,40 @@ test('解剖原样给全文：你说的、每步输出、最后的回复不截�
   const c = dissectClaudeLines(lines, '/tmp').turns[0];
   assert.equal(c.text, '问\n第二行');
   assert.equal(c.reply, big + '\n\n<tag>源码</tag>');
+});
+
+test('Claude：接着上次往下读，结果和整个文件重算一样（断在半行、断在工具没返回时都算）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diss-'));
+  const all = Buffer.from(sample().map((x) => JSON.stringify(x)).join('\n') + '\n');
+  const full = path.join(dir, 'full.jsonl'); fs.writeFileSync(full, all);
+  const want = JSON.stringify(await dissectClaude(full, '/a'));
+  for (let cut = 40; cut < all.length; cut += 97) {
+    const f = path.join(dir, cut + '.jsonl');
+    fs.writeFileSync(f, all.subarray(0, cut)); await dissectClaudeCached(f, '/a');
+    fs.appendFileSync(f, all.subarray(cut));
+    const { read, ...r } = await dissectClaudeCached(f, '/a');
+    assert.equal(JSON.stringify(r), want, '断在第 ' + cut + ' 字节');
+    assert.ok(read < all.length || cut < 400, '只读了新增的部分');
+    assert.equal((await dissectClaudeCached(f, '/a')).read, 0, '没有新内容就不读');
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Claude：文件被改写就从头来；正在解剖时再来等同一份', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diss-')), f = path.join(dir, 's.jsonl');
+  const put = (xs) => fs.writeFileSync(f, xs.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  put([user(0, '旧的一句')]); assert.equal((await dissectClaudeCached(f)).turns[0].text, '旧的一句');
+  put([user(0, '新的一句'), user(5000, '第二句')]);
+  const p = dissectClaudeCached(f); assert.equal(dissectClaudeCached(f), p, '同一份');
+  assert.deepEqual((await p).turns.map((t) => t.text), ['新的一句', '第二句']);
+  put([user(0, '短')]); assert.deepEqual((await dissectClaudeCached(f)).turns.map((t) => t.text), ['短']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('列表用的精简：去掉逐步和全文，协同消息的说明头整段留着', () => {
+  const { turns } = dissectClaudeLines([user(0, '【claclaw 本机 · 来自会话：甲（你的会话 ID：x；' + '说明'.repeat(200) + '）】\n' + '正文'.repeat(500)), asst(1000, 'm1', [{ type: 'text', text: '好' }], U(1, 5, 0))]);
+  const b = briefTurn(turns[0]);
+  assert.equal(b.steps, undefined); assert.equal(b.reply, undefined); assert.equal(b.nSteps, 1); assert.equal(b.total, turns[0].total);
+  assert.match(b.text, /）】\n正文/); assert.ok(b.text.length < 700);
+  assert.ok(turns[0].steps, '原来的不动');
 });
