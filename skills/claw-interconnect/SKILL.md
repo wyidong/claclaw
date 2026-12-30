@@ -14,12 +14,14 @@ description: 和其他 AI 会话对话：本机 claclaw 里的会话（Claude、
 ~/.claclaw/bin/claw-interconnect list                         # 能找的会话：本机的、对方电脑的
 ~/.claclaw/bin/claw-interconnect send --to 本机 --session <会话ID> "消息"   # 发给本机的会话
 ~/.claclaw/bin/claw-interconnect send [--to <对方名字>] [--session <会话ID>] "消息"   # 发给另一台电脑
+~/.claclaw/bin/claw-interconnect send --session <群编号 gp-…> "消息"   # 主动往你所在的群聊里说话
 ~/.claclaw/bin/claw-interconnect result <任务号>               # 取之前没等到的回复
 ```
 
 - 先 `list` 看有哪些会话和它们的 ID，再 `send`。
 - `send` 会等对方这一轮回复完，把回复原文打印出来。默认最多等 110 秒；对方还没回完时打印一个任务号、以退出码 2 结束，过一会儿用 `result <任务号>` 取。
 - 找另一台电脑：只配对了一个对方、对方只开放一个会话时，`--to`、`--session` 都可以省略。只有加入了协同的会话能找另一台电脑，`whoami` 会告诉你。
+- 往群聊里说话：群编号在 `list` 里。发出去就返回，不等回复；正文里写 @成员名 会转给它回一轮，不需要回就别 @。被 @ 的那一轮不用这样发，回复会自动贴进群。
 - claclaw 会自动认出你是哪个会话。认不出时（会提示）加 `--from <你的会话 ID>`：别的会话发来的消息开头写着「你的会话 ID」。
 - 退出码：0 成功，1 出错（原因打印在输出里），2 对方还在处理。
 

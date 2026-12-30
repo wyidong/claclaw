@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import { readJson, writeJsonAtomic } from '../util.mjs';
 
 export const HOPS = 5, INLINE = 400, CUR_MAX = 1500, KEEP = 500, SNAP = 200, LOG_MAX = 4e6, ATT_MAX = 12 * 1024 * 1024, ATT_CHUNK = 512 * 1024;
+// 主动说话（不是被 @ 才回的）的频率上限：一个成员、整个群，10 分钟内各最多几条。每次主动说话转发次数都从头算，靠这个防止互相 @ 停不下来
+export const SAY_WIN = 10 * 60e3, SAY_MEMBER = 10, SAY_GROUP = 30;
 const isSharedAv = av => typeof av === 'string' && av.length <= 120 && /^p\/[a-z0-9-]+\/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|gif|svg)$/.test(av);   // 仓库自带的预设头像：每台电脑都有
 export const isGroupId = id => /^gp:[0-9a-f]{8}$/.test(String(id || ''));
 export const toWire = id => 'gp-' + String(id).slice(3);   // 对方会把 from_session 里 [\w-] 以外的字符去掉
@@ -32,6 +34,8 @@ const uniqMembers = (list, rec) => {
   for (const m of list || []) { if (!m?.id || seen.has(memberKey(m))) continue; seen.add(memberKey(m)); out.push(rec(m)); }
   return out;
 };
+// 两个会话 ID 是不是同一个（协同那边用短 ID，认开头）
+const sameId = (a, b) => { a = String(a || '').toLowerCase(); b = String(b || '').toLowerCase(); return !!a && (a.startsWith(b) || b.startsWith(a)); };
 // 这个成员已经看过 seq 及之前的
 const markSeen = (g, key, seq) => { g.seen[key] = Math.max(g.seen[key] || 0, seq); };
 
@@ -87,6 +91,7 @@ class Group {
     Object.assign(this, { name: '', created: Date.now(), members: [], items: [], seen: {}, pending: {}, seqMax: 0, mirror: null, status: {}, host: '' }, d);
     this.subs = new Set(); this.q = {}; this.running = {}; this.closed = false; this.perms = new Map();   // perms：本机成员这一轮在等的确认（只在内存）
     this.busy = false; this.queue = [];
+    this.depthNow = {}; this.says = [];   // depthNow：正在回的那一轮是第几跳；says：最近的主动说话 {key, at}（都只在内存）
     this.sug = null;   // 建议回复：本机成员这一轮结束后 Claude Code 给的「下一句」，群里也显示（只在内存）
   }
   get title() { return this.mirror ? (this.mirrorTitle || this.name || '群聊') : this.name || cut(this.members.map(m => m.name).join('、'), 24) || '群聊'; }
@@ -123,7 +128,8 @@ class Group {
 }
 // viewer：给哪台电脑看（undefined = 本机）；collab = 对看的人来说是不是别的电脑上的会话
 // sid：本机成员的会话 id，只给本机网页（按它取成员会话自己设的朗读声音）；不发给协同对方
-const memberView = (m, viewer) => ({ name: m.name, claw: m.claw || '', collab: viewer === undefined ? !!m.peerId : m.peerId !== viewer, peer: m.peerName || undefined, sid: viewer === undefined && !m.peerId && m.id ? m.id : undefined });
+const memberView = (m, viewer) => ({ name: m.name, claw: m.claw || '', collab: viewer === undefined ? !!m.peerId : m.peerId !== viewer, peer: m.peerName || undefined, sid: viewer === undefined && !m.peerId && m.id ? m.id : undefined,
+  mid: viewer !== undefined && m.peerId === viewer ? m.id : undefined });   // mid：给对方的快照里标出它自己的会话是哪个，那边据此知道哪个会话在哪些群里
 
 export class Groups {
   // logDir：群记录文件（给成员会话读的纯文本）放这里；不要放在数据目录里，那里对协同那一轮算敏感位置
@@ -321,11 +327,12 @@ export class Groups {
     if (g.running[key] || !g.q[key]?.length || g.closed) return;
     g.running[key] = true;
     const job = g.q[key].shift();
-    this.run(g, key, job).catch(e => this.log('group run', e.message)).finally(() => { g.running[key] = false; this.pump(g, key); });
+    this.run(g, key, job).catch(e => this.log('group run', e.message)).finally(() => { g.running[key] = false; delete g.depthNow[key]; this.pump(g, key); });
   }
   async run(g, key, job) {
     const m = g.members.find(x => x.key === key), trig = g.items.find(x => x.seq === job.trigger);
     if (!m || !trig) return;
+    g.depthNow[key] = job.depth + 1;
     const text = composeDelivery({ items: g.items, since: g.seen[key] || 0, upto: job.trigger, selfKey: key, members: g.members, current: trig, dir: m.peerId ? undefined : this.attDir(g.id) });
     for (;;) {
       this.setStatus(g, key, '正在回复…');
@@ -398,15 +405,50 @@ export class Groups {
     return true;
   }
 
+  // 会话 sid（本机的）在哪些群里：[{id, name, self, members}]。镜像靠快照里的 mid 认（主群是旧版没有 mid：认不出，不列）
+  groupsOf(sid) {
+    return this.list().map(g => {
+      const m = g.mirror ? g.members.find(x => x.mid && sameId(x.mid, sid)) : g.members.find(x => !x.peerId && x.id === sid);
+      return m && { id: toWire(g.id), name: g.title, self: m.name, members: g.members.map(x => x.name) };
+    }).filter(Boolean);
+  }
+  // 主动说话算第几跳：正在回群里的消息时接着那一轮算（不能借主动说话把跳数清零），平时从 1 起
+  sayDepth(g, key) { return g.depthNow[key] ?? Object.values(g.pending).find(x => x.key === key)?.depth ?? 1; }
+  // 说得太勤：返回原因；没超就记一条、返回空
+  sayLimit(g, key) {
+    const now = Date.now();
+    g.says = g.says.filter(x => now - x.at < SAY_WIN);
+    if (g.says.filter(x => x.key === key).length >= SAY_MEMBER) return '说得太勤：每个成员 10 分钟内最多主动说 ' + SAY_MEMBER + ' 条，攒一攒再发';
+    if (g.says.length >= SAY_GROUP) return '群里主动说话太多：10 分钟内一共最多 ' + SAY_GROUP + ' 条，过一会儿再发';
+    g.says.push({ key, at: now });
+    return '';
+  }
+  // 本机成员主动往群里说话（不等人 @）：贴进群，里面 @ 了谁照样转给谁；不等别人回。返回 {ok, error, to: 转给了谁}
+  say(id, sid, text, att) {
+    const g = this.get(id); text = String(text || '').trim(); att = cleanAtt(att);
+    if (!g || g.closed || g.mirror) return { ok: false, error: '没有这个群' };
+    const m = g.members.find(x => !x.peerId && x.id === sid);
+    if (!m) return { ok: false, error: '你不在这个群里，不能往里发' };
+    if (!text && !att?.length) return { ok: false, error: '消息是空的' };
+    const why = this.sayLimit(g, m.key);
+    if (why) return { ok: false, error: why };
+    // 不动 seen：它没看过的消息下次被 @ 时照样带给它
+    const it = this.add(g, { kind: 'gm', who: m.key, text: text.slice(0, 8000), att: att?.length ? att : undefined, depth: this.sayDepth(g, m.key) });
+    this.route(g, it);
+    return { ok: true, to: it.depth > HOPS ? [] : parseMentions(text, g.members).filter(k => k !== m.key).map(k => g.members.find(x => x.key === k).name) };
+  }
+
   // 协同成员发到群（gp-…）的消息：
   // - 回复：编号来自 reply_to 或正文开头「回复 <编号>」；只收自己发过、同一个对方的编号，一个编号只收一次。
   //   我们还在等对方 202 时回复就先到了，也认（inflight）。没写编号、这个对方又正好只有一条在等回复：就当是它的回复
   // - 没写编号、也没有在等的回复：当成这个对方的成员在群里主动说话（@ 谁照样转给谁）。写了编号却对不上：不收
   // att：附件（在对方那台上），先拉过来再贴
-  remoteReply(id, peerId, replyTo, text, att, fromSession) {
+  // say：对方写明了是主动说话（装了 claclaw 的会带）——正好有一条在等它回复也不当成那条的回复
+  // 返回 true 收下；false 不收；字符串 = 不收的原因（说得太勤）
+  remoteReply(id, peerId, replyTo, text, att, fromSession, say = false) {
     const g = this.get(id);
     if (!g || g.mirror || !g.peers().includes(peerId)) return false;
-    const rid = String(replyTo || '') || (String(text || '').match(/^回复 (\S+)/) || [])[1] || '';
+    const rid = say ? '' : String(replyTo || '') || (String(text || '').match(/^回复 (\S+)/) || [])[1] || '';
     // 等了太久的不再等（对方那边 30 分钟就放弃了，再留些余量给晚到的回复）：免得旧编号一直挂着，把之后不带编号的话错认成回复
     let stale = false;
     for (const [k, x] of Object.entries(g.pending)) if (Date.now() - (x.at || 0) > this.pendingTtl) { delete g.pending[k]; stale = true; if (g.status[x.key] === '已收到，回复稍后到') this.setStatus(g, x.key, ''); }
@@ -414,33 +456,36 @@ export class Groups {
     const mine = Object.entries(g.pending).filter(([, x]) => x.peerId === peerId);
     const fl = [...this.inflight].filter(([k, x]) => k.startsWith(id + '|') && x.peerId === peerId && !x.answered);
     const fsid = String(fromSession || '').toLowerCase();
-    const sameSid = m => { const k = String(m?.id || '').toLowerCase(); return !!k && (k.startsWith(fsid) || fsid.startsWith(k)); };
+    const sameSid = m => sameId(m?.id, fsid);
     // 不带编号时只认在等的那个成员自己的会话发来的；说了是别的会话（from_session 对不上）就不算它的回复
     const awaited = x => { const m = g.members.find(y => y.key === x.key); return !fsid || !m?.id || sameSid(m); };
-    let p = null;
+    let p = null, said = false;
     if (rid) {
       const hit = mine.find(([k, x]) => k === rid || x.alt === rid);
       if (hit) { p = hit[1]; delete g.pending[hit[0]]; }
       else { const f = this.inflight.get(id + '|' + rid); if (f && f.peerId === peerId && !f.answered) { f.answered = true; p = f; } }
       if (!p) return false;
-    } else if (mine.length + fl.length === 1 && awaited(mine.length ? mine[0][1] : fl[0][1])) {
+    } else if (!say && mine.length + fl.length === 1 && awaited(mine.length ? mine[0][1] : fl[0][1])) {
       if (mine.length) { p = mine[0][1]; delete g.pending[mine[0][0]]; } else { p = fl[0][1]; p.answered = true; }
     } else {
       const ms = g.members.filter(x => x.peerId === peerId);
       const m = (fsid && ms.find(sameSid)) || (ms.length === 1 ? ms[0] : null);
       if (!m) return false;
-      p = { key: m.key, depth: 1 };
+      const why = this.sayLimit(g, m.key);
+      if (why) return why;
+      p = { key: m.key, depth: this.sayDepth(g, m.key) }; said = true;
     }
     this.save(g);
     att = cleanAtt(att);
     (async () => {
       let note = '';
+      const st = said ? g.status[p.key] || '' : '';   // 主动说话不影响它正在回的那一轮的状态
       if (att?.length) { this.setStatus(g, p.key, '正在传附件…'); try { for (const a of att) await this.fetchAtt(id, peerId, a); } catch (e) { note = '\n（附件没传过来：' + e.message + '）'; att = undefined; } }
       if (g.closed) return;
-      this.setStatus(g, p.key, '');
-      const body = String(text || '').replace(/^回复 \S+\n?/, '');
+      if ((g.status[p.key] || '') !== st) this.setStatus(g, p.key, st);
+      const body = said ? String(text || '') : String(text || '').replace(/^回复 \S+\n?/, '');
       const it = this.add(g, { kind: 'gm', who: p.key, text: (body || (att?.length ? '' : '（这一轮没有文字回复）')) + note, att: att?.length ? att : undefined, depth: p.depth });
-      g.seen[p.key] = it.seq; this.save(g);
+      if (!said) { g.seen[p.key] = it.seq; this.save(g); }
       this.route(g, it);
     })().catch(e => this.log('group reply', e.message));
     return true;
@@ -491,7 +536,7 @@ export class Groups {
     const id = fromWire(snap?.id);
     if (!id || this.gone[id] || !Array.isArray(snap.items) || !Array.isArray(snap.members)) return null;
     const str = (x, n) => String(x ?? '').slice(0, n);
-    const who = w => w && typeof w === 'object' ? { name: str(w.name, 40), claw: /^[a-z]{1,20}$/.test(w.claw) ? w.claw : '', collab: !!w.collab, peer: w.peer ? str(w.peer, 40) : undefined } : undefined;
+    const who = w => w && typeof w === 'object' ? { name: str(w.name, 40), claw: /^[a-z]{1,20}$/.test(w.claw) ? w.claw : '', collab: !!w.collab, peer: w.peer ? str(w.peer, 40) : undefined, mid: w.mid && !w.collab ? str(w.mid, 80) : undefined } : undefined;
     const members = snap.members.slice(0, 20).map(w => ({ ...who(w), host: w?.host === true || undefined }));
     if (!members.some(m => !m.collab)) return null;   // 群里得有本机的会话
     const items = snap.items.filter(x => x && Number.isInteger(x.seq) && ['user', 'gm', 'sys'].includes(x.kind)).slice(-SNAP)

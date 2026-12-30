@@ -468,3 +468,67 @@ test('建议回复：成员的建议也贴到群；没 @ 人且不是主理人�
   groups.post(g.id, '好');
   assert.equal(g.sug, null);
 });
+
+test('本机成员主动说话：贴进群、@ 谁转给谁、不等回复；不是成员不收；不影响它没看过的消息', async () => {
+  const { groups, calls } = setup(async () => ({ ok: true, reply: '收到' }));
+  const g = groups.create({ members: [M('s1', '后端'), M('s2', '前端')] });
+  assert.equal(groups.say(g.id, 's9', 'hi').ok, false);
+  assert.equal(groups.say('gp:00000000', 's1', 'hi').ok, false);
+  assert.equal(groups.say(g.id, 's1', '  ').ok, false);
+  assert.deepEqual(groups.say(g.id, 's1', '跑完了'), { ok: true, to: [] });
+  await flush();
+  assert.equal(calls.length, 0, '没 @ 人不触发');
+  groups.post(g.id, '大家看下');
+  assert.deepEqual(groups.say(g.id, 's1', '@前端 @后端 接口好了'), { ok: true, to: ['前端'] });
+  for (let i = 0; i < 5; i++) await flush();
+  assert.equal(calls.length, 1); assert.equal(calls[0].o.asUser, false);
+  assert.ok(!(g.seen[g.members[0].key] > 0), '主动说话不算看过前面的');
+  assert.deepEqual(groups.groupsOf('s1'), [{ id: toWire(g.id), name: g.title, self: '后端', members: ['后端', '前端'] }]);
+  assert.deepEqual(groups.groupsOf('s9'), []);
+});
+
+test('主动说话的频率上限：每个成员 10 条、整个群 30 条；协同成员同样算', async () => {
+  const { groups } = setup(async () => ({ ok: true, reply: 'x' }));
+  const g = groups.create({ members: [M('s1', 'a1'), M('s2', 'b1'), M('s3', 'c1'), M('abc12345', 'd1', { peerId: 'P15' })] });
+  for (const s of ['s1', 's2']) for (let i = 0; i < 10; i++) assert.ok(groups.say(g.id, s, 'm' + i).ok);
+  assert.match(groups.say(g.id, 's1', 'more').error, /太勤/);
+  for (let i = 0; i < 10; i++) assert.equal(groups.remoteReply(g.id, 'P15', '', 'r' + i, undefined, 'abc12345'), true);
+  assert.match(groups.remoteReply(g.id, 'P15', '', 'more', undefined, 'abc12345'), /太勤/);
+  assert.match(groups.say(g.id, 's3', 'hi').error, /一共最多/);
+  g.says.forEach(x => { x.at -= 11 * 60e3; });
+  assert.ok(groups.say(g.id, 's1', '过了时间窗').ok);
+});
+
+test('回群消息的那一轮里主动说话：跳数接着算，到上限不再转', async () => {
+  let groups, g, n = 0;
+  ({ groups } = setup(async m => { n++; groups.say(g.id, m.id, '@' + (m.id === 's1' ? '前端' : '后端') + ' 接着'); return { ok: true, reply: '好' }; }));
+  g = groups.create({ members: [M('s1', '后端'), M('s2', '前端')] });
+  groups.post(g.id, '@后端 开始');
+  for (let i = 0; i < 40; i++) await flush();
+  assert.equal(n, 6);   // 用户那一次 + 转 5 次
+  assert.ok(g.items.some(x => x.kind === 'sys' && /转发上限/.test(x.text)));
+});
+
+test('协同成员写明 say：有一条在等它回复也不当成回复，真的回复照样收', async () => {
+  const { groups } = setup(async m => m.peerId ? { accepted: true, msgId: 'm-1' } : { ok: true, reply: 'x' });
+  const g = groups.create({ members: [M('s1', '后端'), M('abc12345', '需求', { peerId: 'P15' })] });
+  groups.post(g.id, '@需求 整理一下'); await flush();
+  assert.equal(groups.remoteReply(g.id, 'P15', '', '还在弄', undefined, 'abc12345', true), true);
+  await flush();
+  assert.equal(g.items.at(-1).text, '还在弄');
+  assert.ok(g.pending['m-1']); assert.match(Object.values(g.status).join(), /稍后到/);
+  assert.equal(groups.remoteReply(g.id, 'P15', 'm-1', '回复 m-1\n好了', undefined, 'abc12345'), true);
+  await flush();
+  assert.equal(g.items.at(-1).text, '好了');
+});
+
+test('镜像那边认得出自己的会话在哪个群', () => {
+  const host = setup(async () => ({ ok: true, reply: 'x' })).groups, other = setup(async () => ({ ok: true })).groups;
+  const g = host.create({ name: '测试', members: [M('s1', '后端'), M('abc12345', '需求', { peerId: 'P15' }), M('zzz12345', '别家', { peerId: 'P7' })] });
+  const snap = host.snapshotFor(g.id, 'P15');
+  assert.deepEqual(snap.members.map(m => m.mid), [undefined, 'abc12345', undefined]);
+  other.applyMirror('HOST', snap);
+  assert.equal(other.groupsOf('abc12345-1111-2222')[0].self, '需求');
+  assert.deepEqual(other.groupsOf('s1'), []);
+  assert.equal(other.say(g.id, 'abc12345', 'hi').ok, false, '镜像不直接贴，由 server 转给主群');
+});

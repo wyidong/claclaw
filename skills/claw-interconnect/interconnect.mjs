@@ -13,6 +13,7 @@ const USAGE = `用法：
   claw-interconnect list [--to 本机|对方名字]
   claw-interconnect send --to 本机 --session 会话ID [--wait 秒] "消息"
   claw-interconnect send [--to 对方名字] [--session 对方会话ID] [--wait 秒] "消息"
+  claw-interconnect send --session 群编号gp-… "消息"   （往你所在的群聊里说话）
   claw-interconnect result <任务号> [--wait 秒]
   （认不出你是哪个会话时，加 --from 你的会话ID）`;
 
@@ -78,6 +79,10 @@ if (cmd === 'whoami') {
     lines.push('本机（--to 本机）');
     for (const s of j.local) lines.push('  ' + s.id + '  ' + (s.title || '(无标题)') + '  [' + s.claw + ']' + (s.busy ? '  （忙）' : ''));
     if (!j.local.length) lines.push('  （没有别的会话）');
+  }
+  if (j.groups?.length) {
+    lines.push('你所在的群聊（--session 填群编号）');
+    for (const g of j.groups) lines.push('  ' + g.id + '  ' + g.name + '  （你叫「' + g.self + '」；成员：' + g.members.join('、') + '）');
   }
   if (j.peerNote) lines.push(j.peerNote);
   for (const p of j.peers || []) {
